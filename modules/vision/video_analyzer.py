@@ -56,6 +56,8 @@ class VideoAnalyzer:
         self.umbral_porcentaje_camara = 0.75
 
         self.frame_parpadeo = 0
+        self.siguiente_objeto = 0
+        self.perdidas = []          # figuras que acaban de desaparecer
         self.capitulos = []
         self.capitulo_actual = self._nuevo_capitulo(0)
 
@@ -135,39 +137,7 @@ class VideoAnalyzer:
     # BORDES
     # ============================================================
     def _detectar_bordes(self, grises, imagen_hsl):
-        h = imagen_hsl[:, :, 0].astype(np.int16)
-        s = imagen_hsl[:, :, 1].astype(np.int16)
-        l = imagen_hsl[:, :, 2].astype(np.int16)
-        g = grises.astype(np.int16)
-
-        height, width = grises.shape
-        eg = np.zeros((height, width), dtype=bool)
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0: continue
-                y1, y2 = max(0, dy), height + min(0, dy)
-                x1, x2 = max(0, dx), width + min(0, dx)
-                y1o, y2o = max(0, -dy), height + min(0, -dy)
-                x1o, x2o = max(0, -dx), width + min(0, -dx)
-                diff = np.abs(g[y1o:y2o, x1o:x2o] - g[y1:y2, x1:x2])
-                eg[y1:y2, x1:x2] |= (diff > self.umbral_gris)
-
-        eh = np.zeros((height, width), dtype=bool)
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0: continue
-                y1, y2 = max(0, dy), height + min(0, dy)
-                x1, x2 = max(0, dx), width + min(0, dx)
-                y1o, y2o = max(0, -dy), height + min(0, -dy)
-                x1o, x2o = max(0, -dx), width + min(0, -dx)
-                dh = np.abs(h[y1o:y2o, x1o:x2o] - h[y1:y2, x1:x2])
-                ds = np.abs(s[y1o:y2o, x1o:x2o] - s[y1:y2, x1:x2])
-                dl = np.abs(l[y1o:y2o, x1o:x2o] - l[y1:y2, x1:x2])
-                eh[y1:y2, x1:x2] |= ((dh > self.umbral_hsl) |
-                                     (ds > self.umbral_hsl) |
-                                     (dl > self.umbral_hsl))
-
-        return ((eg & eh) * 255).astype(np.uint8)
+        return comun.detectar_bordes(grises, imagen_hsl, self.umbral_gris, self.umbral_hsl)
 
     # ============================================================
     # PUNTOS SILUETA
@@ -194,10 +164,28 @@ class VideoAnalyzer:
     # ============================================================
     # ANÁLISIS DE FRAME
     # ============================================================
+    @staticmethod
+    def _mascara(contorno):
+        """Máscara recortada a la caja del contorno, y la caja."""
+        x, y, w, h = cv2.boundingRect(contorno)
+        mascara = np.zeros((h, w), np.uint8)
+        cv2.drawContours(mascara, [contorno], -1, 255, -1, offset=(-x, -y))
+        return mascara, x, y, w, h
+
+    @staticmethod
+    def _miniatura(mascara, x, y, w, h, forma):
+        """Todo el fotograma en 50x50, como cv2.resize NEAREST pero sin crear la máscara entera."""
+        # Mismo redondeo que OpenCV
+        filas = np.floor(np.arange(50) * (1 / (50 / forma[0]))).astype(int) - y
+        columnas = np.floor(np.arange(50) * (1 / (50 / forma[1]))).astype(int) - x
+        vf, vc = (filas >= 0) & (filas < h), (columnas >= 0) & (columnas < w)
+        mini = np.zeros((50, 50), bool)
+        mini[np.ix_(vf, vc)] = mascara[np.ix_(filas[vf], columnas[vc])] > 0
+        return mini.ravel()
+
     def _analizar_frame(self, frame):
         grises = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         imagen_hsl = cv2.cvtColor(frame, cv2.COLOR_BGR2HLS)
-        imagen_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
         bordes = self._detectar_bordes(grises, imagen_hsl)
         contornos, jerarquia = cv2.findContours(bordes, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
@@ -215,16 +203,12 @@ class VideoAnalyzer:
             if jerarquia[i][3] != -1:
                 continue
 
-            mascara = np.zeros(grises.shape, dtype=np.uint8)
-            cv2.drawContours(mascara, [cnt], -1, 255, -1)
-            coords = np.where(mascara == 255)
-            if len(coords[0]) == 0:
-                continue
-
-            l_vals = l_channel[coords[0], coords[1]]
-            r_vals = imagen_rgb[coords[0], coords[1], 0]
-            g_vals = imagen_rgb[coords[0], coords[1], 1]
-            b_vals = imagen_rgb[coords[0], coords[1], 2]
+            mascara, x, y, w, h = self._mascara(cnt)
+            dentro = mascara > 0
+            l_vals = l_channel[y:y+h, x:x+w][dentro]
+            pixeles = frame[y:y+h, x:x+w][dentro]
+            area = len(l_vals)
+            b_prom, g_prom, r_prom = (float(v) for v in pixeles.mean(axis=0))
 
             M = cv2.moments(cnt)
             cx = int(M['m10'] / M['m00']) if M['m00'] != 0 else 0
@@ -243,11 +227,9 @@ class VideoAnalyzer:
                     if M_h['m00'] != 0:
                         cx_h = int(M_h['m10'] / M_h['m00'])
                         cy_h = int(M_h['m01'] / M_h['m00'])
-                        m_h = np.zeros(grises.shape, dtype=np.uint8)
-                        cv2.drawContours(m_h, [cnt_h], -1, 255, -1)
-                        coords_h = np.where(m_h == 255)
-                        if len(coords_h[0]) > 0:
-                            l_h = imagen_hsl[coords_h[0], coords_h[1], 1]
+                        m_h, xh, yh, wh, hh = self._mascara(cnt_h)
+                        l_h = l_channel[yh:yh+hh, xh:xh+wh][m_h > 0]
+                        if len(l_h) > 0:
                             l_prom = float(np.mean(l_h))
                             l_norm = max(0, min(1, (l_prom - l_min) / rango_l))
                             orientacion = (l_norm * 180) - 90
@@ -258,6 +240,7 @@ class VideoAnalyzer:
                             else:
                                 pos = "izquierda" if px < 0 else "derecha"
                             caras_internas.append({
+                                'contorno': cnt_h,
                                 'area': int(cv2.contourArea(cnt_h)),
                                 'centro': (cx_h, cy_h),
                                 'l_prom': l_prom,
@@ -272,11 +255,11 @@ class VideoAnalyzer:
                 'id': i,
                 'contorno': cnt,
                 'mascara': mascara,
-                'coords': coords,
-                'area': len(coords[0]),
+                'mini': self._miniatura(mascara, x, y, w, h, grises.shape),
+                'area': area,
                 'centro': (cx, cy),
-                'paleta_rgb': (float(np.mean(r_vals)), float(np.mean(g_vals)), float(np.mean(b_vals))),
-                'paleta_hsl': comun.hsl_de_pixeles(frame[coords]),
+                'paleta_rgb': (r_prom, g_prom, b_prom),
+                'paleta_hsl': comun.hsl_de_pixeles(pixeles),
                 'l_prom': float(np.mean(l_vals)),
                 'l_min': l_min,
                 'l_max': l_max,
@@ -284,8 +267,8 @@ class VideoAnalyzer:
                 'puntos_silueta': self._extraer_puntos_silueta(cnt, 150),
                 'caras_internas': caras_internas,
                 'fragmentos': 1,
-                'profundidad': len(coords[0]) / 5000,
-                'volumen_estimado': len(coords[0]) * (1 + 0.3 * len(caras_internas)),
+                'profundidad': area / 5000,
+                'volumen_estimado': area * (1 + 0.3 * len(caras_internas)),
             })
 
         return figuras, bordes, grises
@@ -293,38 +276,68 @@ class VideoAnalyzer:
     # ============================================================
     # SIMILITUD
     # ============================================================
-    def _similitud(self, f1, f2):
-        cx1, cy1 = f1['centro']
-        cx2, cy2 = f2['centro']
-        d = math.hypot(cx1 - cx2, cy1 - cy2)
-        tam = max(f1['area'] ** 0.5, 1)
-        s_pos = max(0, 1 - (d / tam))
-        s_luz = max(0, 1 - (abs(f1['l_prom'] - f2['l_prom']) / 255))
+    def _similitudes(self, actuales, anteriores):
+        """Matriz [actual][anterior] = 0.4 color + 0.3 posición + 0.2 luz + 0.1 silueta."""
+        def _columna(figuras, clave):
+            return np.array([f[clave] for f in figuras], dtype=float)
 
-        r1, g1, b1 = f1['paleta_rgb']
-        r2, g2, b2 = f2['paleta_rgb']
-        diff = (abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2)) / 3
-        s_col = max(0, 1 - diff / 100)
+        centros = _columna(actuales, 'centro')[:, None] - _columna(anteriores, 'centro')[None]
+        tam = np.maximum(np.sqrt(_columna(actuales, 'area')), 1)[:, None]
+        s_pos = np.maximum(0, 1 - np.hypot(centros[..., 0], centros[..., 1]) / tam)
+        luz = _columna(actuales, 'l_prom')[:, None] - _columna(anteriores, 'l_prom')[None]
+        s_luz = np.maximum(0, 1 - np.abs(luz) / 255)
+        rgb = _columna(actuales, 'paleta_rgb')[:, None] - _columna(anteriores, 'paleta_rgb')[None]
+        s_col = np.maximum(0, 1 - np.abs(rgb).mean(axis=2) / 100)
 
-        tam_fijo = (50, 50)
-        m1 = cv2.resize(f1['mascara'], tam_fijo, interpolation=cv2.INTER_NEAREST)
-        m2 = cv2.resize(f2['mascara'], tam_fijo, interpolation=cv2.INTER_NEAREST)
-        inter = np.logical_and(m1 > 0, m2 > 0).sum()
-        union = np.logical_or(m1 > 0, m2 > 0).sum()
-        s_sil = inter / union if union > 0 else 0
-
+        m1, m2 = _columna(actuales, 'mini'), _columna(anteriores, 'mini')
+        inter = m1 @ m2.T
+        union = m1.sum(axis=1)[:, None] + m2.sum(axis=1)[None] - inter
+        s_sil = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
         return 0.4 * s_col + 0.3 * s_pos + 0.2 * s_luz + 0.1 * s_sil
 
     def _emparejar(self, actuales, anteriores):
+        if not actuales or not anteriores:
+            return {i: (None, 0) for i in range(len(actuales))}
+        sim = self._similitudes(actuales, anteriores)
         emp = {}
-        for i, fa in enumerate(actuales):
-            mejor, mejor_id = 0, None
-            for j, fb in enumerate(anteriores):
-                s = self._similitud(fa, fb)
-                if s > mejor:
-                    mejor, mejor_id = s, j
-            emp[i] = (mejor_id, mejor) if mejor > self.umbral_similitud else (None, mejor)
+        for i, fila in enumerate(sim):
+            j = int(np.argmax(fila))
+            emp[i] = (j if fila[j] > self.umbral_similitud else None, float(fila[j]))
         return emp
+
+    # ============================================================
+    # IDENTIDAD
+    # ============================================================
+    def _asignar_ids(self, figuras, anteriores, emp):
+        """
+        Cada objeto conserva su número todo el video. Si dos figuras se parecen a la
+        misma anterior se lo queda la más parecida, y los que desaparecen un momento
+        (tapados por otro) lo recuperan al volver.
+        """
+        libres = set(range(len(anteriores)))
+        for i, (j, _) in sorted(emp.items(), key=lambda e: -e[1][1]):
+            if j in libres:
+                libres.remove(j)
+                figuras[i]['objeto'], figuras[i]['previa'] = anteriores[j]['objeto'], anteriores[j]
+
+        nuevas = [f for f in figuras if 'objeto' not in f]
+        perdidas = [f for f in self.perdidas if f['ausente'] < self.fps]
+        for i, (j, _) in sorted(self._emparejar(nuevas, perdidas).items(), key=lambda e: -e[1][1]):
+            if j is not None and 'usada' not in perdidas[j]:
+                perdidas[j]['usada'] = True
+                nuevas[i]['objeto'] = perdidas[j]['objeto']
+                nuevas[i]['previa'] = perdidas[j]
+        for f in nuevas:
+            if 'objeto' not in f:
+                f['objeto'] = self.siguiente_objeto
+                self.siguiente_objeto += 1
+
+        self.perdidas = [f for f in perdidas if 'usada' not in f]
+        for f in self.perdidas:
+            f['ausente'] += 1
+        for j in libres:
+            anteriores[j]['ausente'] = 0
+            self.perdidas.append(anteriores[j])
 
     # ============================================================
     # MOVIMIENTO Z
@@ -332,8 +345,7 @@ class VideoAnalyzer:
     def _silueta(self, fig):
         """(área, máscara 50x50 recortada al objeto: moverse de lado no es rotar)"""
         if 'silueta' not in fig:
-            x, y, w, h = cv2.boundingRect(fig['contorno'])
-            mini = cv2.resize(fig['mascara'][y:y+h, x:x+w], (50, 50), interpolation=cv2.INTER_NEAREST)
+            mini = cv2.resize(fig['mascara'], (50, 50), interpolation=cv2.INTER_NEAREST)
             fig['silueta'] = fig['area'], mini > 0
         return fig['silueta']
 
@@ -410,25 +422,22 @@ class VideoAnalyzer:
     def _cambio_escena(self, ant_gris, grises):
         if ant_gris is None:
             return False
-        diff = np.abs(grises.astype(np.int16) - ant_gris.astype(np.int16))
-        zonas = diff > self.umbral_gris
-        porc = np.sum(zonas) / zonas.size
-        return porc > self.umbral_cambio_escena_a
+        return comun.porcentaje_cambio(ant_gris, grises, self.umbral_gris) > self.umbral_cambio_escena_a
 
     def _nuevo_capitulo_desde(self, frame, figuras):
         self.capitulo_actual['fin'] = frame
         self.capitulos.append(self.capitulo_actual)
 
-        visibles = set(range(len(figuras)))
+        visibles = {f['objeto'] for f in figuras}
         nuevo = self._nuevo_capitulo(frame)
         for id_obj in self.capitulo_actual['trayectorias']:
             if id_obj in visibles:
                 for k in ('trayectorias', 'puntos_silueta', 'cambios_luz'):
                     nuevo[k][id_obj] = self.capitulo_actual[k][id_obj].copy()
-                for k in ('colores', 'posiciones_iniciales'):
+                for k in ('colores', 'posiciones_iniciales', 'nombres'):
                     nuevo[k][id_obj] = self.capitulo_actual[k][id_obj]
                 for k in ('caras', 'profundidades', 'volumenes', 'movimientos_z'):
-                    nuevo[k][id_obj] = self.capitulo_actual[k].get(id_obj, [])
+                    nuevo[k][id_obj] = list(self.capitulo_actual[k].get(id_obj, []))
         self.capitulo_actual = nuevo
 
     # ============================================================
@@ -442,10 +451,10 @@ class VideoAnalyzer:
 
         if estado == "acercándose":
             color = (0, 0, 255)
-            texto = "ACERCÁNDOSE"
+            texto = "ACERCANDOSE"
         elif estado == "alejándose":
             color = (0, 255, 0)
-            texto = "ALEJÁNDOSE"
+            texto = "ALEJANDOSE"
         else:
             color = (255, 0, 0)
             texto = "ESTABLE"
@@ -488,6 +497,9 @@ class VideoAnalyzer:
 
             figuras, bordes, grises = self._analizar_frame(frame)
 
+            emp = self._emparejar(figuras, figuras_anteriores)
+            self._asignar_ids(figuras, figuras_anteriores, emp)
+
             if ant_gris is not None and self._cambio_escena(ant_gris, grises):
                 self._nuevo_capitulo_desde(frame_actual, figuras)
 
@@ -495,7 +507,6 @@ class VideoAnalyzer:
             mag_cam = 0
 
             if figuras_anteriores:
-                emp = self._emparejar(figuras, figuras_anteriores)
                 estado_cam, mag_cam, outliers = self._movimiento_camara(
                     figuras, figuras_anteriores, emp
                 )
@@ -505,14 +516,13 @@ class VideoAnalyzer:
                 })
                 for o in outliers:
                     self.capitulo_actual['outliers_movimiento'].append({
-                        'frame': frame_actual, 'id': o['id'], 'cambio': o['cambio']
+                        'frame': frame_actual, 'id': figuras[o['id']]['objeto'], 'cambio': o['cambio']
                     })
 
-                for i, fa in enumerate(figuras):
-                    id_ant, _ = emp.get(i, (None, 0))
-                    if id_ant is None:
+                for fa in figuras:
+                    i, fb = fa['objeto'], fa.pop('previa', None)
+                    if fb is None:          # recién aparecido
                         continue
-                    fb = figuras_anteriores[id_ant]
                     cx_a, cy_a = fb['centro']
                     cx_b, cy_b = fa['centro']
                     dx, dy = cx_b - cx_a, cy_b - cy_a
@@ -561,16 +571,17 @@ class VideoAnalyzer:
                         cv2.circle(frame, fa['centro'], 5, (0, 0, 255), -1)
 
                         for cara in fa.get('caras_internas', []):
+                            cv2.drawContours(frame, [cara['contorno']], -1, (255, 255, 0), 1)
                             cv2.circle(frame, cara['centro'], 2, (255, 0, 255), -1)
-                            cv2.putText(frame, f"{cara['orientacion']:+.0f}°",
+                            cv2.putText(frame, f"{cara['orientacion']:+.0f}",
                                         (cara['centro'][0] + 5, cara['centro'][1] - 5),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
 
                         if self.capitulo_actual['movimientos_z'].get(i):
                             mz = self.capitulo_actual['movimientos_z'][i][-1]
                             textos = {
-                                'acercándose': ('ACERCÁNDOSE', (0, 255, 0)),
-                                'alejándose': ('ALEJÁNDOSE', (0, 0, 255)),
+                                'acercándose': ('ACERCANDOSE', (0, 255, 0)),
+                                'alejándose': ('ALEJANDOSE', (0, 0, 255)),
                                 'rotando': ('ROTANDO', (255, 255, 0)),
                             }
                             if mz in textos:
@@ -581,6 +592,9 @@ class VideoAnalyzer:
 
                         cv2.putText(frame, f"Z:{fa['profundidad']:.2f}",
                                     (fa['centro'][0] - 30, fa['centro'][1] - 25),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+                        cv2.putText(frame, f"V:{fa['volumen_estimado']:.0f}",
+                                    (fa['centro'][0] - 30, fa['centro'][1] - 12),
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
 
             self._dibujar_hud_camara(frame, estado_cam, mag_cam)
@@ -612,6 +626,7 @@ class VideoAnalyzer:
         lineas.append("ANÁLISIS TOPOLÓGICO DE VIDEO")
         lineas.append("=" * 60)
         lineas.append(f"Archivo: {os.path.basename(self.ruta)}")
+        lineas.append(f"Versión del análisis: v{self.version}")
         lineas.append(f"Resolución: {self.ancho}x{self.alto}")
         lineas.append(f"FPS: {self.fps}")
         lineas.append(f"Total frames: {self.total_frames}")
@@ -661,6 +676,9 @@ class VideoAnalyzer:
                                for k in range(1, len(tray)))
                     lineas.append(f"   Distancia total: {dist:.0f} px")
                     lineas.append(f"   Velocidad promedio: {dist/len(tray):.1f} px/frame")
+                    luz = cap['cambios_luz'].get(id_obj)
+                    if luz:
+                        lineas.append(f"   Cambio de luz: {luz[-1][0] - luz[0][0]:+.0f}")
 
                 if id_obj in cap['movimientos_z'] and cap['movimientos_z'][id_obj]:
                     m = cap['movimientos_z'][id_obj]
@@ -673,16 +691,19 @@ class VideoAnalyzer:
 
                 prof = cap['profundidades'].get(id_obj)
                 if prof:
-                    lineas.append(f"   Profundidad (tamaño aparente): {prof[0]:.2f} → {prof[-1]:.2f}")
+                    lineas.append(f"   Profundidad inicial: {prof[0]:.2f}")
+                    lineas.append(f"   Profundidad final: {prof[-1]:.2f}")
                     vol = cap['volumenes'][id_obj]
-                    lineas.append(f"   Volumen estimado: {vol[0]:.0f} → {vol[-1]:.0f}")
+                    lineas.append(f"   Volumen inicial: {vol[0]:.0f} unidades")
+                    lineas.append(f"   Volumen final: {vol[-1]:.0f} unidades")
+                    lineas.append(f"   Cambio de volumen: {(vol[-1] - vol[0]) / max(vol[0], 1) * 100:+.1f}%")
 
                 if id_obj in cap['caras'] and cap['caras'][id_obj]:
                     lineas.append(f"   Caras detectadas: {len(cap['caras'][id_obj])}")
                     for k, cara in enumerate(cap['caras'][id_obj], 1):
                         lineas.append(f"      Cara {k}: pos={cara['posicion']}, "
                                       f"orient={cara['orientacion']:+.1f}°, "
-                                      f"área={cara['area']}px")
+                                      f"área={cara['area']}px, L={cara['l_prom']:.0f}")
 
                 lineas.append("")
 
@@ -699,17 +720,28 @@ class VideoAnalyzer:
             if not estados:
                 continue
             camara = max(set(estados), key=estados.count)
-            texto = f"• Escena {n}: cámara {camara}"
+            segundos = f"{cap['inicio'] / self.fps:.1f}-{cap['fin'] / self.fps:.1f} s"
+            texto = f"• Escena {n} ({segundos}): cámara {camara}"
             lineas.append(texto)
             # Los que más tiempo aparecen; "estable" solo si casi no hicieron otra cosa
             for i in sorted(cap['movimientos_z'], key=lambda i: -len(cap['movimientos_z'][i]))[:4]:
                 z = cap['movimientos_z'][i]
                 activos = [m for m in z if m != "estable"]
                 estado = max(set(activos), key=activos.count) if len(activos) > len(z) * 0.25 else "estable"
-                lado = ", se desplaza" if cap['trayectorias'][i] else ""
+                lado = "quieto en su sitio"
+                tray = cap['trayectorias'][i]
+                largo = sum(math.dist(a, b) for a, b in zip(tray, tray[1:]))
+                if largo > 0.03 * self.ancho:
+                    inicio = cap['posiciones_iniciales'][i]
+                    lejos = max(tray, key=lambda p: math.dist(p, inicio))
+                    donde = [comun.zona(*p, self.ancho, self.alto) for p in (inicio, lejos, tray[-1])]
+                    vuelve = math.dist(lejos, tray[-1]) > 0.3 * math.dist(lejos, inicio)
+                    lado = (f"se desplaza {largo:.0f} px, de {donde[0]} a {donde[1]}"
+                            + (f", y regresa hasta {donde[2]}" if vuelve else ""))
                 prof = cap['profundidades'][i]
-                lineas.append(f"   ◦ Objeto {i} ({cap['nombres'][i]}): {estado} en Z "
-                              f"({prof[0]:.2f} → {prof[-1]:.2f}){lado}")
+                z = {"estable": "ni se acerca ni se aleja", "rotando": "rotando"}.get(
+                    estado, f"{estado} (Z {prof[0]:.2f} → {prof[-1]:.2f})")
+                lineas.append(f"   ◦ Objeto {i} ({cap['nombres'][i]}): {lado}; {z}")
         return "\n".join(lineas)
 
     def guardar_informe(self):

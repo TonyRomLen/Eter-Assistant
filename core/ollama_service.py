@@ -6,7 +6,6 @@ Servicio centralizado de Ollama.
 ✅ NUNCA rechaza peticiones: las encola.
 """
 
-import base64
 import json
 import os
 import re
@@ -47,7 +46,6 @@ class OllamaMode(IntEnum):
 MODELOS_DEFECTO = {
     "general": "llama3.1:8b",       # charla y resumen de búsquedas
     "codigo": "qwen2.5-coder:7b",
-    "vision": "qwen3.5:9b",         # debe poder ver imágenes
 }
 RUTA_MODELOS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "modelos.json")
@@ -82,10 +80,9 @@ MODE_CONFIG = {
         "sistema_prompt_largo": True,
     },
     OllamaMode.VISION: {
-        "rol": "vision",
         "timeout": 240,
         "num_predict": 800,
-        "temperature": 0.4,
+        "temperature": 0.2,
         "top_p": 0.9,
         "incluir_historial": False,
         "personalidad_completa": False,
@@ -120,7 +117,6 @@ class OllamaRequest:
     callback_error: Callable = field(compare=False, default=None)
     etiqueta: str = field(compare=False, default="")
     modelo: Optional[str] = field(compare=False, default=None)
-    imagenes: list = field(compare=False, default_factory=list)     # bytes JPEG/PNG
     temperatura: Optional[float] = field(compare=False, default=None)
 
 
@@ -214,7 +210,7 @@ class OllamaService:
             return []
 
     def capacidades(self, modelo: str) -> list:
-        """['completion', 'vision', 'thinking'...]. [] si no se pudo saber."""
+        """['completion', 'tools', 'thinking'...]. [] si no se pudo saber."""
         if modelo not in self._capacidades:
             try:
                 r = requests.post(self.OLLAMA_SHOW, json={"model": modelo}, timeout=5)
@@ -246,7 +242,6 @@ class OllamaService:
         historial: Optional[list] = None,
         etiqueta: str = "",
         modelo: Optional[str] = None,
-        imagenes: Optional[list] = None,
         temperatura: Optional[float] = None,
     ) -> int:
         """
@@ -269,7 +264,6 @@ class OllamaService:
                 callback_error=callback_error or (lambda err: logger.error(f"Ollama error: {err}")),
                 etiqueta=etiqueta or f"req_{req_id}",
                 modelo=modelo,
-                imagenes=imagenes or [],
                 temperatura=temperatura,
             )
             self._cola.append(request)
@@ -386,10 +380,7 @@ class OllamaService:
         if cfg["incluir_historial"] and request.historial:
             mensajes.extend(request.historial)
 
-        mensaje = {"role": "user", "content": request.prompt}
-        if request.imagenes:
-            mensaje["images"] = [base64.b64encode(i).decode() for i in request.imagenes]
-        mensajes.append(mensaje)
+        mensajes.append({"role": "user", "content": request.prompt})
 
         modelo = request.modelo or self.modelo_para(request.modo)
         cuerpo = {

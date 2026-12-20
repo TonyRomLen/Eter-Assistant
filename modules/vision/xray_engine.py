@@ -68,57 +68,21 @@ class XRayEngine:
         if self.imagen is None:
             logger.error(f"X-Ray: no se pudo leer {ruta}")
             return False
-        self.imagen = comun.reducir(self.imagen, MAX_LADO)
+        self._usar(comun.reducir(self.imagen, MAX_LADO))
+        return True
 
+    def _usar(self, imagen):
+        self.imagen = imagen
         self.grises = cv2.cvtColor(self.imagen, cv2.COLOR_BGR2GRAY)
         self.imagen_hsl = cv2.cvtColor(self.imagen, cv2.COLOR_BGR2HLS)
         logger.info(f"X-Ray: imagen cargada {self.imagen.shape}")
-        return True
 
     # ============================================================
-    # BORDES (versión vectorizada, rápida)
+    # BORDES
     # ============================================================
     def detectar_bordes(self):
-        h = self.imagen_hsl[:, :, 0].astype(np.int16)
-        s = self.imagen_hsl[:, :, 1].astype(np.int16)
-        l = self.imagen_hsl[:, :, 2].astype(np.int16)
-        g = self.grises.astype(np.int16)
-
-        height, width = self.grises.shape
-        es_borde_gris = np.zeros((height, width), dtype=bool)
-
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0:
-                    continue
-                y1, y2 = max(0, dy), height + min(0, dy)
-                x1, x2 = max(0, dx), width + min(0, dx)
-                y1o, y2o = max(0, -dy), height + min(0, -dy)
-                x1o, x2o = max(0, -dx), width + min(0, -dx)
-
-                diff = np.abs(g[y1o:y2o, x1o:x2o] - g[y1:y2, x1:x2])
-                es_borde_gris[y1:y2, x1:x2] |= (diff > self.umbral_gris)
-
-        es_borde_hsl = np.zeros((height, width), dtype=bool)
-
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0:
-                    continue
-                y1, y2 = max(0, dy), height + min(0, dy)
-                x1, x2 = max(0, dx), width + min(0, dx)
-                y1o, y2o = max(0, -dy), height + min(0, -dy)
-                x1o, x2o = max(0, -dx), width + min(0, -dx)
-
-                dh = np.abs(h[y1o:y2o, x1o:x2o] - h[y1:y2, x1:x2])
-                ds = np.abs(s[y1o:y2o, x1o:x2o] - s[y1:y2, x1:x2])
-                dl = np.abs(l[y1o:y2o, x1o:x2o] - l[y1:y2, x1:x2])
-
-                es_borde_hsl[y1:y2, x1:x2] |= ((dh > self.umbral_hsl) |
-                                               (ds > self.umbral_hsl) |
-                                               (dl > self.umbral_hsl))
-
-        self.bordes = ((es_borde_gris & es_borde_hsl) * 255).astype(np.uint8)
+        self.bordes = comun.detectar_bordes(
+            self.grises, self.imagen_hsl, self.umbral_gris, self.umbral_hsl)
         logger.info(f"X-Ray: bordes detectados ({np.sum(self.bordes > 0):,} píxeles)")
         return self.bordes
 
@@ -136,20 +100,17 @@ class XRayEngine:
     # ============================================================
     def analizar_figuras(self):
         self.figuras = []
-        # Color y luz se miden sin lo que cada figura tiene encima
-        mascaras = comun.mascaras_propias(self.arbol, self.grises.shape)
-        for i, (cnt, mascara) in enumerate(zip(self.contornos, mascaras)):
-            coords = np.where(mascara == 255)
-            if len(coords[0]) == 0:
-                continue
+        comun.recortar_mascaras(self.arbol)
+        for i, nodo in enumerate(self.arbol):
+            cnt = nodo['contorno']
+            x, y, w, h = nodo['caja']
 
             M = cv2.moments(cnt)
             cx = int(M['m10'] / M['m00']) if M['m00'] != 0 else 0
             cy = int(M['m01'] / M['m00']) if M['m00'] != 0 else 0
 
-            area = int(cv2.contourArea(cnt))
+            area = int(np.count_nonzero(nodo['mascara']))
             perimetro = cv2.arcLength(cnt, True)
-            x, y, w, h = cv2.boundingRect(cnt)
             aspecto = w / h if h > 0 else 0
             compacidad = area / (perimetro ** 2) if perimetro > 0 else 0
 
@@ -159,18 +120,20 @@ class XRayEngine:
             self.figuras.append({
                 'id': i,
                 'contorno': cnt,
-                'mascara': mascara,
-                'coords': coords,
+                'caja': nodo['caja'],
+                'mascara': nodo['mascara'],
+                'interior': nodo['interior'],
                 'area': area,
                 'perimetro': perimetro,
                 'centro': (cx, cy),
-                'paleta_hsl': comun.hsl_de_pixeles(self.imagen[coords]),
+                'paleta_hsl': comun.hsl_de_pixeles(
+                    self.imagen[y:y+h, x:x+w][nodo['interior'] > 0]),   # sin lo que contiene
                 'aspecto': aspecto,
                 'compacidad': compacidad,
                 'num_esquinas': len(approx),
                 'w': w, 'h': h,
                 'nivel_profundidad': 0,
-                'padre': None,
+                'padre': nodo['padre'],
                 'gradiente': {'tiene_sombra': False},
                 'es_centro': False,
                 'nombre_objeto': "Desconocido",
@@ -185,10 +148,9 @@ class XRayEngine:
     # ============================================================
     def calcular_gradientes(self):
         for fig in self.figuras:
-            # Sin el borde: su difuminado no es una sombra
-            mascara = cv2.erode(fig['mascara'], np.ones((7, 7), np.uint8))
-            if not mascara.any():
-                mascara = fig['mascara']
+            mascara = fig['interior']
+            x0, y0, ancho_caja, alto_caja = fig['caja']
+            luz = self.imagen_hsl[y0:y0+alto_caja, x0:x0+ancho_caja, 1]     # OpenCV guarda H, L, S
             coords = np.where(mascara == 255)
             y_min, y_max = int(coords[0].min()), int(coords[0].max())
             x_min, x_max = int(coords[1].min()), int(coords[1].max())
@@ -205,12 +167,11 @@ class XRayEngine:
                     m = mascara[y:y_end, x:x_end]
                     if np.sum(m) == 0:
                         continue
-                    # OpenCV guarda H, L, S: la luz es el canal 1
-                    l_sub = self.imagen_hsl[y:y_end, x:x_end, 1][m == 255]
+                    l_sub = luz[y:y_end, x:x_end][m == 255]
                     if len(l_sub) > 0:
                         gradientes.append({
-                            'x': (x + x_end) // 2,
-                            'y': (y + y_end) // 2,
+                            'x': x0 + (x + x_end) // 2,
+                            'y': y0 + (y + y_end) // 2,
                             'l': float(np.mean(l_sub)),
                         })
 
@@ -235,11 +196,14 @@ class XRayEngine:
     # PROFUNDIDAD
     # ============================================================
     def calcular_profundidad(self):
-        # Nivel = cuántas figuras la contienen: 0 es la base, más nivel = más al frente
+        """Nivel = con cuántas figuras se encima. 0 = primer plano, sin nada más."""
         for fig in self.figuras:
-            nodo = self.arbol[fig['id']]
-            fig['nivel_profundidad'] = nodo['nivel']
-            fig['padre'] = nodo['padre']
+            fig['nivel_profundidad'] = 0
+        for i, a in enumerate(self.figuras):
+            for b in self.figuras[i + 1:]:
+                if comun.se_enciman(a, b):
+                    a['nivel_profundidad'] += 1
+                    b['nivel_profundidad'] += 1
 
         figuras_nivel_0 = [f for f in self.figuras if f['nivel_profundidad'] == 0]
         if figuras_nivel_0:
@@ -247,8 +211,7 @@ class XRayEngine:
             centro = (width // 2, height // 2)
             distancias = [np.hypot(f['centro'][0] - centro[0], f['centro'][1] - centro[1])
                           for f in figuras_nivel_0]
-            idx = int(np.argmin(distancias))
-            figuras_nivel_0[idx]['es_centro'] = True
+            figuras_nivel_0[int(np.argmin(distancias))]['es_centro'] = True
         return self.figuras
 
     # ============================================================
@@ -257,7 +220,7 @@ class XRayEngine:
     def reconocer_objetos(self):
         for fig in self.figuras:
             h, s, l = fig['paleta_hsl']
-            color = comun.nombre_color(h, s, l).capitalize()
+            color = comun.nombre_color(h, s, l)
             forma = self._clasificar_forma(fig)
             fig['color_nombre'] = color
             fig['forma'] = forma
@@ -301,7 +264,7 @@ class XRayEngine:
         n_planas = len([f for f in self.figuras if not f['gradiente'].get('tiene_sombra', False)])
 
         lineas.append(f"📌 La imagen muestra {n_figuras} objetos.")
-        lineas.append(f"   • {n_nivel0} son la base (nivel 0); el resto está encima o dentro de otra.")
+        lineas.append(f"   • {n_nivel0} están en primer plano (nivel 0).")
         lineas.append(f"   • {n_planas} son planos (sin relieve).")
         lineas.append("")
 
@@ -328,25 +291,57 @@ class XRayEngine:
                 lineas.append("   ⭐ ES EL CENTRO DE LA FOTO")
             lineas.append("")
 
+        lineas.append("📌 RESUMEN:")
+        centro = next((f for f in self.figuras if f['es_centro']), None)
+        if centro:
+            lineas.append(f"   ▶ El objeto principal es un {centro['nombre_objeto']}, el más cercano al centro.")
+            if centro['gradiente'].get('tiene_sombra', False):
+                lineas.append(f"   ▶ La luz proviene de {centro['gradiente']['origen']} "
+                              f"y proyecta sombra hacia {centro['gradiente']['destino']}.")
+        else:
+            lineas.append("   ▶ No se detectó un objeto central claro.")
+        if len(self.figuras) >= MAX_FIGURAS:
+            lineas.append(f"   ▶ Había más figuras: solo se analizaron las {MAX_FIGURAS} más grandes.")
+        lineas.append("")
         lineas.append("=" * 60)
         self.informe = "\n".join(lineas)
         return self.informe
 
     # ============================================================
-    # RESUMEN
+    # DESCRIPCIÓN
     # ============================================================
-    def resumen(self) -> str:
-        """Una línea por nivel, para el chat. Sin letras ni motas (el informe sí las lista)."""
-        if not self.figuras:
-            return ""
-        minimo = self.grises.size * 0.002
-        grandes = [f for f in self.figuras if f['area'] >= minimo] or self.figuras[:5]
-        por_nivel = {}
-        for f in grandes:
-            por_nivel.setdefault(f['nivel_profundidad'], []).append(f['nombre_objeto'])
-        return "\n".join(
-            f"• Nivel {n}: {len(nombres)} figura(s) — " + ", ".join(nombres[:5]) + ("..." if len(nombres) > 5 else "")
-            for n, nombres in sorted(por_nivel.items()))
+    def describir(self, maximo=40) -> str:
+        """Figuras principales en árbol: la sangría es la jerarquía (qué está dentro de qué)."""
+        alto, ancho = self.grises.shape
+        minimo = self.grises.size * 0.002       # sin letras ni motas; el informe sí las lista
+        lineas = []
+
+        def _rama(padre, sangria):
+            for f in self.figuras:
+                if f['padre'] != padre or f['area'] < minimo or len(lineas) >= maximo:
+                    continue
+                cx, cy = f['centro']
+                luz = ""
+                if f['gradiente'].get('tiene_sombra'):
+                    (x1, y1), (x2, y2) = f['gradiente']['origen'], f['gradiente']['destino']
+                    desde, hacia = comun.zona(x1, y1, ancho, alto), comun.zona(x2, y2, ancho, alto)
+                    luz = f", luz desde {desde} hacia {hacia}" if desde != hacia else ", con sombra"
+                lineas.append(
+                    f"{'  ' * sangria}- {f['nombre_objeto']} (profundidad {f['nivel_profundidad']}), "
+                    f"{f['area'] * 100 / self.grises.size:.1f}% de la imagen, "
+                    f"{comun.zona(cx, cy, ancho, alto)}{luz}{', CENTRO' if f['es_centro'] else ''}")
+                _rama(f['id'], sangria + 1)
+
+        _rama(None, 0)
+        return "\n".join(lineas)
+
+    def leer_texto(self) -> str:
+        """Texto de la imagen agrupado por zonas."""
+        alto, ancho = self.grises.shape
+        zonas = {}
+        for texto, cx, cy in comun.leer_texto(self.imagen, self.bordes):
+            zonas.setdefault(comun.zona(cx, cy, ancho, alto), []).append(texto[:200])
+        return "\n".join(f"[{z}] " + " | ".join(textos[:30]) for z, textos in zonas.items())
 
     # ============================================================
     # GUARDAR
@@ -410,11 +405,19 @@ class XRayEngine:
     def analizar(self, ruta_imagen):
         if not self.cargar_imagen(ruta_imagen):
             return None
+        return self._analizar()
+
+    def analizar_captura(self, frame):
+        """Lo mismo, sobre una imagen que ya está en memoria."""
+        self.ruta = "captura"
+        self._usar(frame)
+        return self._analizar()
+
+    def _analizar(self):
         self.detectar_bordes()
         self.extraer_contornos()
         self.analizar_figuras()
         self.calcular_gradientes()
         self.calcular_profundidad()
         self.reconocer_objetos()
-        self.generar_informe()
-        return self.informe
+        return self.generar_informe()

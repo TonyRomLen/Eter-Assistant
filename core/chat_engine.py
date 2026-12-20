@@ -20,7 +20,6 @@ from modules.web_search import WebSearch
 from modules.system_control import SystemControl
 from modules.memory_db import MemoryDB
 from modules.window_manager import WindowManager
-from modules.vision import comun
 from modules.vision.vision_controller import VisionController
 
 from core import intent_router
@@ -547,15 +546,14 @@ class ChatEngine(QObject):
         if self.vision.lector_activo():
             self.vision.detener_lector_pantalla()
 
-        def _on_captura(captura):
-            if captura is None:
+        def _on_captura(datos):
+            if datos is None:
                 self._enviar_al_chat("🎥 La ventana se cerró: detuve el lector de pantalla.", "system")
                 self.lector_pantalla_activo = False
                 return
-            self._interpretar_imagenes(
-                [comun.a_jpeg(captura.imagen)], captura.descripcion,
-                "Di en 2 o 3 frases qué está haciendo el usuario en esta captura de su pantalla "
-                "y avísale si hay un error o algo importante.",
+            self._explicar_vision(
+                datos, "Son datos de mi pantalla. Di en 2 o 3 frases qué estoy haciendo "
+                "y avísame si hay un error o algo importante.",
                 al_terminar=self.vision.lector_listo,
                 vigente=self.vision.lector_activo,
             )
@@ -577,66 +575,48 @@ class ChatEngine(QObject):
 
         def _capturar():
             try:
-                captura = self.vision.describir_pantalla_una_vez()
+                datos = self.vision.describir_pantalla_una_vez()
             except Exception as e:
                 logger.error(f"Captura de pantalla: {type(e).__name__}: {e}")
-                captura = None
-            if captura is None:
+                datos = None
+            if datos is None:
                 self._enviar_al_chat("❌ No pude capturar la pantalla.", "eter")
                 self._desactivar_thinking()
                 return
-            self._interpretar_imagenes(
-                [comun.a_jpeg(captura.imagen, 1600)], captura.descripcion,
-                "Esta es la pantalla del usuario ahora mismo. Explica qué aplicación o página es, "
-                "qué contenido tiene y qué es lo importante.",
-            )
+            self._explicar_vision(
+                datos, "Son datos de mi pantalla ahora mismo. Explica qué aplicación o página "
+                "parece, qué contenido tiene y qué es lo importante.")
 
         threading.Thread(target=_capturar, daemon=True).start()
 
-    def _interpretar_imagenes(self, imagenes, evidencia, tarea, al_terminar=None, vigente=None):
+    def _explicar_vision(self, datos, tarea, al_terminar=None, vigente=None):
         """
-        Le pasa las imágenes al modelo de visión, junto con lo que midió el
-        análisis matemático. Sin modelo de visión, se interpreta solo lo medido.
+        Pone en palabras lo que midieron los algoritmos de visión. El modelo solo
+        recibe texto, nunca la imagen; sin Ollama se muestran los datos tal cual.
         vigente: si devuelve False al llegar la respuesta, ya no interesa.
         """
         self._activar_thinking()
-        extra = {}
-        modelo = ollama_service.modelos["vision"]
-        if "vision" in ollama_service.capacidades(modelo):
-            extra["imagenes"] = imagenes
-        elif ollama_service.check_disponible():
-            extra["modelo"] = ollama_service.modelos["general"]
-            self._enviar_al_chat(
-                f"⚠️ `{modelo}` no está instalado o no ve imágenes: solo uso las formas y el texto "
-                "detectados. Elige otro con `usa el modelo [nombre] para visión`.", "system")
+        datos = datos[:7000]
 
-        def _fin():
+        def _mostrar(texto):
+            if vigente is None or vigente():
+                self._enviar_al_chat("👁️ " + texto, "eter")
             self._desactivar_thinking()
             if al_terminar:
                 al_terminar()
 
         def _on_exito(respuesta):
-            if vigente is None or vigente():
-                self._enviar_al_chat("👁️ " + respuesta, "eter")
-                if self.modo_charla:    # para poder seguir platicando de la imagen
-                    self.conversation.recordar("(Te mostré una imagen)", respuesta)
-            _fin()
-
-        def _on_error(error):
-            if vigente is None or vigente():
-                self._enviar_al_chat(f"❌ No pude interpretar la imagen: {error}", "eter")
-            _fin()
+            if self.modo_charla:        # para poder seguir platicando de la imagen
+                self.conversation.recordar("(Te mostré una imagen)", respuesta)
+            _mostrar(respuesta)
 
         self.conversation.responder_async(
             tarea,
             callback_exito=_on_exito,
-            callback_error=_on_error,
-            contexto_extra=(
-                "Medido por visión por computadora (el OCR puede tener errores; "
-                f"si contradice a la imagen, manda la imagen):\n-----\n{evidencia}\n-----"),
+            callback_error=lambda error: _mostrar(f"Esto es lo que detecté:\n```\n{datos}\n```"),
+            contexto_extra=f"DATOS MEDIDOS:\n-----\n{datos}\n-----",
             guardar_en_historial=False,
             modo=OllamaMode.VISION,
-            **extra,
         )
 
     # ============================================================
@@ -719,17 +699,18 @@ class ChatEngine(QObject):
         instalados = ollama_service.listar_modelos()
         if not instalados:
             return "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?"
-        usos = {"general": "charla y búsquedas", "codigo": "código", "vision": "visión"}
+        usos = {"general": "charla y búsquedas", "codigo": "código"}
         lineas = []
         for m in instalados:
             activo = ", ".join(usos[r] for r, x in ollama_service.modelos.items() if x == m)
-            ve = " 👁️" if "vision" in ollama_service.capacidades(m) else ""
-            lineas.append(f"• `{m}`{ve}" + (f" ← **{activo}**" if activo else ""))
-        return ("🧠 **Modelos instalados** (👁️ = ve imágenes)\n\n" + "\n".join(lineas)
-                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código` / `... para visión`"
+            lineas.append(f"• `{m}`" + (f" ← **{activo}**" if activo else ""))
+        return ("🧠 **Modelos instalados**\n\n" + "\n".join(lineas)
+                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código`"
                 "\nProbar: `compara modelos: [pregunta]`")
 
     def _cambiar_modelo(self, nombre, rol):
+        if rol == "vision":
+            return "👁️ La visión no usa ningún modelo de imagen: son tus propios algoritmos."
         instalados = ollama_service.listar_modelos()
         exactos = [m for m in instalados if m.lower() in (nombre, f"{nombre}:latest")]
         opciones = exactos or [m for m in instalados if nombre in m.lower()]
@@ -738,10 +719,8 @@ class ChatEngine(QObject):
                     if instalados else "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?")
         if len(opciones) > 1:
             return "🧠 ¿Cuál de estos? " + ", ".join(f"`{m}`" for m in opciones)
-        if rol == "vision" and "vision" not in ollama_service.capacidades(opciones[0]):
-            return f"❌ `{opciones[0]}` no puede ver imágenes."
         ollama_service.cambiar_modelo(rol, opciones[0])
-        uso = {"general": "charla y búsquedas", "codigo": "el modo código", "vision": "visión"}[rol]
+        uso = {"general": "charla y búsquedas", "codigo": "el modo código"}[rol]
         return f"🧠 Ahora uso **{opciones[0]}** para {uso}. La primera respuesta tarda más, mientras carga."
 
     def _comparar_modelos(self, pedido, contexto, modo):
@@ -779,19 +758,16 @@ class ChatEngine(QObject):
         self._activar_thinking()
         self._enviar_al_chat(f"🔬 Analizando imagen: `{ruta}`", "system")
 
-        def _on_imagen(jpeg, evidencia):
-            if jpeg is None:
-                self._enviar_al_chat(f"❌ {evidencia}", "eter")
+        def _on_analisis(datos, txt, png):
+            if datos is None:
+                self._enviar_al_chat(f"❌ {txt}", "eter")
                 self._desactivar_thinking()
                 return
-            self._interpretar_imagenes([jpeg], evidencia, "Explica qué muestra esta imagen.")
+            self._enviar_al_chat(
+                f"🔬 **Análisis X-Ray**\n```\n{datos}\n```\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
+            self._explicar_vision(datos, "Explica qué muestra esta imagen según los datos medidos.")
 
-        def _on_informe(txt, png, resumen):
-            if txt:
-                self._enviar_al_chat(
-                    f"🔬 **Profundidad y jerarquía**\n{resumen}\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
-
-        self.vision.analizar_imagen(ruta, _on_imagen, _on_informe)
+        self.vision.analizar_imagen(ruta, _on_analisis)
         return None
 
     def _handle_video(self, ruta):
@@ -800,25 +776,20 @@ class ChatEngine(QObject):
         self._activar_thinking()
         self._enviar_al_chat(f"🎬 Analizando video: `{ruta}`", "system")
 
-        def _on_imagenes(imagenes, segundos):
-            if imagenes is None:
-                self._enviar_al_chat(f"❌ {segundos}", "eter")
+        def _on_analisis(datos, txt, mp4):
+            self.signal_status.emit("conectado")
+            if datos is None:
+                self._enviar_al_chat(f"❌ {txt}", "eter")
                 self._desactivar_thinking()
                 return
-            tiempos = ", ".join(f"{s:.1f}" for s in segundos)
-            self._interpretar_imagenes(
-                imagenes, f"Fotogramas tomados en los segundos {tiempos}.",
-                "Estas imágenes son fotogramas del MISMO video, en orden. Cuenta qué pasa en el video "
-                "y cómo avanza. No los describas uno por uno.")
-
-        def _on_informe(txt, mp4, resumen):
-            self.signal_status.emit("conectado")
             self._enviar_al_chat(
-                f"🎬 **Movimiento y profundidad**\n{resumen}\n📄 `{txt}`\n🎞️ `{mp4}`" if txt
-                else "⚠️ No pude completar el análisis de movimiento del video.", "system")
+                f"🎬 **Movimiento y profundidad**\n{datos}\n📄 `{txt}`\n🎞️ `{mp4}`", "system")
+            self._explicar_vision(
+                datos, "Son los objetos seguidos en un video. Cuenta qué pasa: qué se mueve, hacia dónde, "
+                "qué se acerca o se aleja (Z) y qué hace la cámara.")
 
         self.vision.analizar_video(
-            ruta, _on_imagenes, _on_informe,
+            ruta, _on_analisis,
             progreso_callback=lambda n, total: self.signal_status.emit(
                 f"◉ Procesando video... {int(n / max(total, 1) * 100)}%"))
         return None

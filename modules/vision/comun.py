@@ -36,7 +36,6 @@ try:
 except ImportError:
     HAS_WIN32 = False
 
-LADO_MODELO = 1280                  # lado mayor de las imágenes que ve el modelo
 _captura_lock = threading.Lock()
 
 
@@ -61,27 +60,6 @@ def reducir(img, lado):
                       interpolation=cv2.INTER_AREA)
 
 
-def a_jpeg(img, lado=LADO_MODELO) -> bytes:
-    ok, datos = cv2.imencode(".jpg", reducir(img, lado), [cv2.IMWRITE_JPEG_QUALITY, 88])
-    return datos.tobytes() if ok else b""
-
-
-def fotogramas(ruta_video, cantidad=6):
-    """Fotogramas repartidos por todo el video: [(segundo, imagen)]."""
-    cap = cv2.VideoCapture(ruta_video)
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30
-    salida = []
-    for i in range(cantidad):
-        n = int(total * (i + 0.5) / cantidad)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, n)
-        ok, img = cap.read()
-        if ok:
-            salida.append((n / fps, img))
-    cap.release()
-    return salida
-
-
 # ============================================================
 # COLORES
 # ============================================================
@@ -94,37 +72,54 @@ def hsl_de_pixeles(pixeles_bgr):
 
 
 def nombre_color(h, s, l):
-    if l < 10:
-        return "negro"
-    if l > 94:
-        return "blanco"
-    if s < 12:
-        return "gris"
-    if h < 15 or h > 345:
-        return "rojo"
-    if h < 45:
-        return "café" if l < 35 else "naranja"
-    if h < 70:
-        return "amarillo"
-    if h < 165:
-        return "verde"
-    if h < 200:
-        return "cian"
-    if h < 255:
-        return "azul"
-    if h < 320:
-        return "violeta"
-    return "rosa"
+    if s < 20:
+        return "Blanco" if l > 80 else "Negro" if l < 20 else "Gris"
+    for limite, nombre in ((15, "Rojo"), (45, "Naranja"), (80, "Amarillo"), (160, "Verde"), (210, "Cian"),
+                           (260, "Azul"), (320, "Violeta/Morado"), (345.01, "Rosa/Magenta")):
+        if h < limite:
+            return nombre
+    return "Rojo"
 
 
 # ============================================================
-# JERARQUÍA Y PROFUNDIDAD
+# BORDES
+# ============================================================
+def detectar_bordes(grises, imagen_hsl, umbral_gris, umbral_hsl):
+    """
+    Un píxel es borde si se distingue de algún vecino (3x3) en más de umbral_gris
+    Y, además, en más de umbral_hsl en alguno de los canales H, L o S.
+
+    La mayor diferencia con un vecino es la que hay con el máximo o con el mínimo
+    del vecindario: da lo mismo que comparar los 8 uno por uno, pero en dos pasadas.
+    """
+    def _difiere(canales, umbral):
+        vecinos = np.ones((3, 3), np.uint8)
+        return cv2.max(cv2.subtract(cv2.dilate(canales, vecinos), canales),
+                       cv2.subtract(canales, cv2.erode(canales, vecinos))) > umbral
+
+    return ((_difiere(grises, umbral_gris) & _difiere(imagen_hsl, umbral_hsl).any(axis=2)) * 255).astype(np.uint8)
+
+
+def porcentaje_cambio(antes, ahora, umbral_gris):
+    """Parte de la imagen (0 a 1) cuyo gris cambió más de umbral_gris."""
+    if antes.shape != ahora.shape:
+        return 1.0
+    return float(np.mean(cv2.absdiff(antes, ahora) > umbral_gris))
+
+
+def zona(cx, cy, ancho, alto):
+    """En qué parte de la imagen está un punto, en una cuadrícula de 3x3."""
+    fila = ("arriba", "en medio", "abajo")[min(2, int(cy) * 3 // alto)]
+    return f"{fila} {('izquierda', 'centro', 'derecha')[min(2, int(cx) * 3 // ancho)]}"
+
+
+# ============================================================
+# JERARQUÍA
 # ============================================================
 def arbol_figuras(bordes, area_minima, maximo):
     """
     Figuras ordenadas de mayor a menor, con su lugar en el árbol de contornos:
-    [{contorno, area, padre, nivel}]. `padre` es el índice de la figura que la
-    contiene (o None) y `nivel` cuántas figuras tiene detrás: 0 = base.
+    [{contorno, area, padre}]. `padre` es el índice de la figura que la contiene, o None.
     """
     contornos, jerarquia = cv2.findContours(bordes, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     if jerarquia is None:
@@ -144,10 +139,7 @@ def arbol_figuras(bordes, area_minima, maximo):
             indice[i] = padre
             continue
         indice[i] = len(figuras)
-        figuras.append({
-            "contorno": contornos[i], "area": areas[i], "padre": padre,
-            "nivel": 0 if padre is None else figuras[padre]["nivel"] + 1,
-        })
+        figuras.append({"contorno": contornos[i], "area": areas[i], "padre": padre})
     return figuras
 
 
@@ -158,19 +150,41 @@ def _mismo_borde(a, b, margen=8):
     return cerca and cv2.contourArea(a) > 0.6 * cv2.contourArea(b)
 
 
-def mascaras_propias(figuras, forma):
-    """Máscara de cada figura sin lo que tiene encima (sus hijas)."""
-    mascaras = []
+def recortar_mascaras(figuras):
+    """
+    Añade a cada figura su `caja` (x, y, w, h) y, recortadas a ella, su `mascara`
+    y su `interior`: la máscara sin las figuras que contiene ni el borde, cuyo
+    difuminado mezcla colores y parece sombra.
+    """
     for f in figuras:
-        m = np.zeros(forma, np.uint8)
-        cv2.drawContours(m, [f["contorno"]], -1, 255, -1)
-        mascaras.append(m)
-    propias = [m.copy() for m in mascaras]
-    for i, f in enumerate(figuras):
+        x, y, w, h = f["caja"] = cv2.boundingRect(f["contorno"])
+        f["mascara"] = np.zeros((h, w), np.uint8)
+        cv2.drawContours(f["mascara"], [f["contorno"]], -1, 255, -1, offset=(-x, -y))
+        f["interior"] = f["mascara"].copy()
+    for f in figuras:
         if f["padre"] is not None:
-            propias[f["padre"]][mascaras[i] > 0] = 0
-    # Si las hijas la tapan por completo, se usa entera
-    return [p if p.any() else m for p, m in zip(propias, mascaras)]
+            padre = figuras[f["padre"]]
+            x, y, _, _ = padre["caja"]
+            cv2.drawContours(padre["interior"], [f["contorno"]], -1, 0, -1, offset=(-x, -y))
+    for f in figuras:
+        if not f["interior"].any():     # tapada por completo
+            f["interior"] = f["mascara"]
+        for lado in (7, 5, 3):          # las pequeñas no aguantan quitarles tanto
+            sin_borde = cv2.erode(f["interior"], np.ones((lado, lado), np.uint8),
+                                  borderType=cv2.BORDER_CONSTANT, borderValue=0)
+            if sin_borde.any():
+                f["interior"] = sin_borde
+                break
+
+
+def se_enciman(a, b):
+    """¿Comparten algún píxel las máscaras de dos figuras?"""
+    xa, ya, wa, ha = a["caja"]
+    xb, yb, wb, hb = b["caja"]
+    x1, y1, x2, y2 = max(xa, xb), max(ya, yb), min(xa + wa, xb + wb), min(ya + ha, yb + hb)
+    if x1 >= x2 or y1 >= y2:
+        return False
+    return bool(np.any(a["mascara"][y1-ya:y2-ya, x1-xa:x2-xa] & b["mascara"][y1-yb:y2-yb, x1-xb:x2-xb]))
 
 
 # ============================================================
@@ -190,32 +204,69 @@ def _idioma_ocr():
     return _idioma
 
 
-def leer_texto(frame):
-    """Renglones de texto de la imagen: [(texto, centro_x, centro_y)]."""
+def leer_texto(frame, bordes):
+    """
+    Renglones de texto: [(texto, centro_x, centro_y)].
+
+    Las figuras con tamaño de letra se juntan en renglones; cada renglón se recorta,
+    se pasa a blanco y negro con su propio umbral (Otsu) y se lee. Para no abrir
+    Tesseract cien veces, los recortes van apilados en una sola hoja.
+    """
     if not HAS_TESSERACT:
         return []
+    alto, ancho = bordes.shape
+    letras = np.zeros_like(bordes)
+    for c in cv2.findContours(bordes, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(c)
+        # Un rectángulo lleno y ancho es un botón, no una letra: se leen las de dentro
+        boton = h > 16 and w > 1.5 * h and cv2.contourArea(c) > 0.8 * w * h
+        if h <= 70 and w <= 12 * h + 20 and w * h >= 12 and not boton:
+            margen = max(7, int(min(h, 40) * 0.7))
+            cv2.rectangle(letras, (x - margen, y), (x + w + margen, y + h), 255, -1)
+
+    grises = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    tiras, origen, fondo = [], [], 10
+    for c in cv2.findContours(letras, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(c)
+        if h < 8 or w < 12:
+            continue
+        y1, y2 = max(0, y - 3), min(alto, y + h + 3)
+        recorte = grises[y1:y2, x:x+w]
+        escala = 2 if h < 45 else 1
+        recorte = cv2.resize(recorte, None, fx=escala, fy=escala, interpolation=cv2.INTER_CUBIC)
+        _, tira = cv2.threshold(recorte, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        if tira.mean() < 127:           # letras claras sobre fondo oscuro
+            tira = 255 - tira
+        if fondo + tira.shape[0] > 30000:   # tope de alto de Tesseract
+            break
+        tiras.append((fondo, tira))
+        origen.append((fondo, fondo + tira.shape[0], x + w // 2, y + h // 2))
+        fondo += tira.shape[0] + 24
+    if not tiras:
+        return []
+    hoja = np.full((fondo, max(t.shape[1] for _, t in tiras) + 40), 255, np.uint8)
+    for y, tira in tiras:
+        hoja[y:y+tira.shape[0], 20:20+tira.shape[1]] = tira
+
     try:
-        d = pytesseract.image_to_data(frame[:, :, ::-1], lang=_idioma_ocr(),
+        d = pytesseract.image_to_data(hoja, lang=_idioma_ocr(), config="--psm 6",
                                       output_type=pytesseract.Output.DICT)
     except Exception as e:
         logger.error(f"OCR: {e}")
         return []
-    renglones = {}
+    palabras = {}
     for i, palabra in enumerate(d["text"]):
         if palabra.strip() and float(d["conf"][i]) >= 50:
-            clave = d["block_num"][i], d["par_num"][i], d["line_num"][i]
-            renglones.setdefault(clave, []).append(i)
+            centro = d["top"][i] + d["height"][i] / 2
+            n = next((n for n, (y1, y2, _, _) in enumerate(origen) if y1 - 8 <= centro <= y2 + 8), None)
+            if n is not None:
+                palabras.setdefault(n, []).append((d["line_num"][i], d["left"][i], palabra))
     salida = []
-    for indices in renglones.values():
-        texto = " ".join(d["text"][i] for i in indices)
-        if sum(c.isalnum() for c in texto) < 2:
-            continue
-        x1 = min(d["left"][i] for i in indices)
-        x2 = max(d["left"][i] + d["width"][i] for i in indices)
-        y1 = min(d["top"][i] for i in indices)
-        y2 = max(d["top"][i] + d["height"][i] for i in indices)
-        salida.append((texto, (x1 + x2) // 2, (y1 + y2) // 2))
-    return salida
+    for n, lista in palabras.items():
+        texto = " ".join(p for _, _, p in sorted(lista))
+        if sum(c.isalnum() for c in texto) >= 2:
+            salida.append((texto, origen[n][2], origen[n][3]))
+    return sorted(salida, key=lambda t: (t[2] // 12, t[1]))
 
 
 # ============================================================
