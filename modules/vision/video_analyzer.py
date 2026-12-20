@@ -11,6 +11,9 @@ import numpy as np
 import cv2
 
 from utils.logger import logger
+from . import comun
+
+MAX_LADO = 960                      # los videos grandes se analizan reducidos
 
 
 class VideoAnalyzer:
@@ -114,6 +117,8 @@ class VideoAnalyzer:
         self.ancho = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self.alto = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        escala = min(1, MAX_LADO / max(self.ancho, self.alto, 1))
+        self.ancho, self.alto = int(self.ancho * escala), int(self.alto * escala)
 
         self._generar_nombres_unicos()
 
@@ -200,7 +205,7 @@ class VideoAnalyzer:
             return [], bordes, grises
 
         jerarquia = jerarquia[0]
-        l_channel = imagen_hsl[:, :, 2]
+        l_channel = imagen_hsl[:, :, 1]     # OpenCV guarda H, L, S
         figuras = []
 
         for i, cnt in enumerate(contornos):
@@ -216,8 +221,6 @@ class VideoAnalyzer:
                 continue
 
             l_vals = l_channel[coords[0], coords[1]]
-            h_vals = imagen_hsl[coords[0], coords[1], 0]
-            s_vals = imagen_hsl[coords[0], coords[1], 1]
             r_vals = imagen_rgb[coords[0], coords[1], 0]
             g_vals = imagen_rgb[coords[0], coords[1], 1]
             b_vals = imagen_rgb[coords[0], coords[1], 2]
@@ -243,7 +246,7 @@ class VideoAnalyzer:
                         cv2.drawContours(m_h, [cnt_h], -1, 255, -1)
                         coords_h = np.where(m_h == 255)
                         if len(coords_h[0]) > 0:
-                            l_h = imagen_hsl[coords_h[0], coords_h[1], 2]
+                            l_h = imagen_hsl[coords_h[0], coords_h[1], 1]
                             l_prom = float(np.mean(l_h))
                             l_norm = max(0, min(1, (l_prom - l_min) / rango_l))
                             orientacion = (l_norm * 180) - 90
@@ -272,7 +275,7 @@ class VideoAnalyzer:
                 'area': len(coords[0]),
                 'centro': (cx, cy),
                 'paleta_rgb': (float(np.mean(r_vals)), float(np.mean(g_vals)), float(np.mean(b_vals))),
-                'paleta_hsl': (float(np.mean(h_vals)), float(np.mean(s_vals)), float(np.mean(l_vals))),
+                'paleta_hsl': comun.hsl_de_pixeles(frame[coords]),
                 'l_prom': float(np.mean(l_vals)),
                 'l_min': l_min,
                 'l_max': l_max,
@@ -466,6 +469,9 @@ class VideoAnalyzer:
             ret, frame = self.cap.read()
             if not ret:
                 break
+
+            if frame.shape[1] != self.ancho:
+                frame = cv2.resize(frame, (self.ancho, self.alto), interpolation=cv2.INTER_AREA)
 
             frame_actual += 1
             self.frame_parpadeo = frame_actual

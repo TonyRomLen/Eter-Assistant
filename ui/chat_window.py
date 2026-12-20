@@ -11,7 +11,7 @@ import glob
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QMenu,
-    QFrame, QApplication, QComboBox
+    QFrame, QApplication, QComboBox, QFileDialog
 )
 from PySide6.QtCore import Qt, QTimer, Slot, QUrl, QPoint
 from PySide6.QtGui import (
@@ -21,11 +21,11 @@ from PySide6.QtGui import (
 
 try:
     from core.chat_engine import ChatEngine
-    from core.ollama_service import OllamaMode
+    from core.ollama_service import OllamaMode, ollama_service
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from core.chat_engine import ChatEngine
-    from core.ollama_service import OllamaMode
+    from core.ollama_service import OllamaMode, ollama_service
 
 from core.voice_engine import VoiceEngine
 from ui.formato import texto_a_html, texto_para_voz, usuario_a_html
@@ -447,7 +447,24 @@ class ChatWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(self.act_codigo)
 
+        menu.addSeparator()
+        self.menu_modelos = menu.addMenu("🧠  Modelo de charla y búsquedas")
+        self.menu_modelos.setStyleSheet(MENU_STYLE)
+        self.menu_modelos.aboutToShow.connect(self._llenar_menu_modelos)
+
         self.btn_modos.setMenu(menu)
+
+    def _llenar_menu_modelos(self):
+        self.menu_modelos.clear()
+        modelos = ollama_service.listar_modelos()
+        if not modelos:
+            self.menu_modelos.addAction("(Ollama no responde)").setEnabled(False)
+        for m in modelos:
+            act = self.menu_modelos.addAction(m)
+            act.setCheckable(True)
+            act.setChecked(m == ollama_service.modelos["general"])
+            act.triggered.connect(lambda checked=False, m=m: self.add_message(
+                self.chat_engine._cambiar_modelo(m.lower(), "general"), "system"))
 
     def _crear_menu_modulos(self):
         menu = QMenu(self)
@@ -457,9 +474,19 @@ class ChatWindow(QMainWindow):
         act_presencia.triggered.connect(self._toggle_presencia)
         menu.addAction(act_presencia)
 
-        act_vision = QAction("🔬  Visión (elegir ventana)", self)
-        act_vision.triggered.connect(self.open_vision_selector)
-        menu.addAction(act_vision)
+        menu.addSeparator()
+        for texto, accion in (
+            ("👁️  Describir mi pantalla", self.chat_engine._describir_pantalla_una_vez),
+            ("🔬  Vigilar una ventana...", self.open_vision_selector),
+            ("⏹️  Detener el lector", lambda: self.add_message(
+                self.chat_engine._detener_lector_pantalla(), "system")),
+            ("🖼️  Analizar imagen...", self._elegir_imagen),
+            ("🎬  Analizar video...", self._elegir_video),
+        ):
+            act = QAction(texto, self)
+            act.triggered.connect(lambda checked=False, f=accion: f())
+            menu.addAction(act)
+        menu.addSeparator()
 
         act_voz = QAction("🎤  Escucha por voz", self)
         act_voz.setCheckable(True)
@@ -629,6 +656,20 @@ class ChatWindow(QMainWindow):
         icono = iconos.get(modo, "🔮")
         self.btn_modos.setText(f"{icono} Modos ▾")
 
+    def _elegir_imagen(self):
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Elige una imagen", "", "Imágenes (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)")
+        if ruta:
+            self.chat_engine._handle_xray(os.path.normpath(ruta))
+
+    def _elegir_video(self):
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Elige un video", "", "Videos (*.mp4 *.avi *.mov *.mkv *.webm)")
+        if ruta:
+            aviso = self.chat_engine._handle_video(os.path.normpath(ruta))
+            if aviso:
+                self.add_message(aviso, "system")
+
     def _toggle_presencia(self):
         if not self.presence_widget:
             self.add_message("❌ PresenceWidget no conectado. Revisa main.py", "system")
@@ -658,9 +699,13 @@ class ChatWindow(QMainWindow):
             msg = self.chat_engine.toggle_modo_charla(False)
             self.add_message(msg, "system")
 
+    def _olvidar_conversacion(self):
+        self.chat_engine.conversation.limpiar_historial_codigo()
+        self.chat_engine.contexto.olvidar()
+
     def _limpiar_chat(self):
         self.chat_area.clear_chat()
-        self.chat_engine.conversation.limpiar_historial_codigo()
+        self._olvidar_conversacion()
         self.add_message("🔄 Chat limpiado.", "system")
 
     # ============================================================
@@ -842,13 +887,13 @@ class ChatWindow(QMainWindow):
             return
 
         if response is None:
-            QTimer.singleShot(300000, self._check_thinking_timeout)
+            QTimer.singleShot(600000, self._check_thinking_timeout)
             self.input_field.setFocus()
             return
 
         if response == "__CLEAR__":
             self.chat_area.clear_chat()
-            self.chat_engine.conversation.limpiar_historial_codigo()
+            self._olvidar_conversacion()
             self.set_status("conectado")
             self.thinking_bar.desactivar()
             self.input_field.setFocus()
@@ -885,7 +930,10 @@ class ChatWindow(QMainWindow):
             "buscando": {"text": "◉ Buscando...", "color": "#00ccff"},
             "error": {"text": "● Error", "color": "#ff4444"}
         }
-        info = status_map.get(status, status_map["conectado"])
+        if status.startswith("◉"):      # progreso: se muestra tal cual
+            info = {"text": status, "color": "#ffaa00"}
+        else:
+            info = status_map.get(status, status_map["conectado"])
         self.status_label.setText(info["text"])
         self.status_label.setStyleSheet(f"color: {info['color']}; font-size: 12px;")
 

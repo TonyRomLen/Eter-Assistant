@@ -20,17 +20,26 @@ from modules.web_search import WebSearch
 from modules.system_control import SystemControl
 from modules.memory_db import MemoryDB
 from modules.window_manager import WindowManager
+from modules.vision import comun
 from modules.vision.vision_controller import VisionController
 
 from core import intent_router
+from core.context_analyzer import AnalizadorContexto
 from core.learning_engine import LearningEngine
 from core.personality_engine import PersonalityEngine
 from core.conversation_engine import ConversationEngine
 from core.latex_engine import latex_engine
 from core.smart_responder import ALCANCE, SmartResponder
-from core.ollama_service import OllamaMode
+from core.ollama_service import OllamaMode, ollama_service
 
 from utils.logger import logger
+
+
+LARGO = {
+    OllamaMode.RAPIDO: "De 3 a 5 frases, con los datos más importantes.",
+    OllamaMode.INTELIGENTE: "De 2 a 4 párrafos: qué es, cómo funciona y sus datos clave.",
+    OllamaMode.PROFUNDO: "Respuesta extensa con secciones (### Título), cifras, contexto y contradicciones entre fuentes.",
+}
 
 
 class ChatEngine(QObject):
@@ -83,6 +92,9 @@ class ChatEngine(QObject):
         # 5. ConversationEngine (Ollama) con personalidad inyectada
         self.conversation = ConversationEngine(personality_engine=self.personality)
         self.modo_charla = False
+
+        # Continuidad: tema sacado de los <h1> de las páginas leídas
+        self.contexto = AnalizadorContexto()
 
         # Estado del lector de pantalla
         self.lector_pantalla_activo = False
@@ -354,7 +366,12 @@ class ChatEngine(QObject):
         # ============================================================
         # VISIÓN - LECTOR DE PANTALLA
         # ============================================================
-        if any(cmd in text_lower for cmd in [
+        texto_norm = intent_router.normalizar(text)
+
+        def menciona(frases):       # sin importar acentos
+            return any(intent_router.normalizar(f) in texto_norm for f in frases)
+
+        if menciona([
             "inicia el lector de pantalla", "activa el lector de pantalla",
             "empieza a leer la pantalla", "lector de pantalla",
             "mira mi pantalla", "analiza mi pantalla",
@@ -367,29 +384,30 @@ class ChatEngine(QObject):
                 return None
             return "__OPEN_VISION_SELECTOR__"
 
-        if any(cmd in text_lower for cmd in [
+        if menciona([
             "detén el lector de pantalla", "deten el lector de pantalla",
             "para el lector de pantalla", "deja de leer la pantalla",
             "apaga el lector de pantalla"
         ]):
             return self._detener_lector_pantalla()
 
-        if any(cmd in text_lower for cmd in [
+        if menciona([
             "describe mi pantalla", "describe la pantalla",
             "qué hay en mi pantalla", "qué hay en la pantalla",
+            "qué ves en mi pantalla", "lee mi pantalla",
             "mira la pantalla", "una foto de mi pantalla"
         ]):
             self._describir_pantalla_una_vez()
             return None
 
-        if any(cmd in text_lower for cmd in [
+        if menciona([
             "qué ventanas hay", "lista las ventanas", "ventanas disponibles",
             "elegir ventana", "elegir ventanas", "seleccionar ventana",
             "selector de ventanas", "lista de ventanas"
         ]):
             return "__OPEN_VISION_SELECTOR__"
 
-        if any(cmd in text_lower for cmd in [
+        if menciona([
             "carpeta de visión", "dónde guardas los informes de visión",
             "carpeta de informes visión"
         ]):
@@ -483,6 +501,22 @@ class ChatEngine(QObject):
             return "THEME_DARK"
         elif intencion == "tema éter":
             return "THEME_ETER"
+        elif intencion == "modelos":
+            return self._show_modelos()
+        elif intencion == "cambiar_modelo":
+            return self._cambiar_modelo(*intent_router.extraer_modelo(text))
+        elif intencion == "comparar_modelos":
+            pregunta = intent_router.extraer_comparacion(text) or self.contexto.consulta
+            if not pregunta:
+                return "🧠 Dime con qué comparar: `compara modelos: qué es un turbofán`."
+            return self._handle_web_search(text, query=pregunta, comparar=True)
+        elif intencion == "nuevo_tema":
+            self.contexto.olvidar()
+            return "🧭 Listo, borrón y cuenta nueva. ¿De qué hablamos?"
+        elif intencion == "tema_actual":
+            tema = self.contexto.tema
+            return (f"🧭 Vamos en: **{tema}**. Para soltarlo: `nuevo tema`." if tema
+                    else "🧭 No hay ningún tema abierto.")
         elif intencion == "navegar":
             return self._handle_path(text)
         elif intencion == "abrir_archivo":
@@ -507,41 +541,35 @@ class ChatEngine(QObject):
             return self._handle_web_search(text, query=intent_router.limpiar(text))
 
     # ============================================================
-    # VISIÓN - LECTOR DE PANTALLA UNIFICADO
+    # VISIÓN
     # ============================================================
     def _iniciar_lector_pantalla(self, titulo_ventana):
-        logger.info(f"ChatEngine._iniciar_lector_pantalla: titulo='{titulo_ventana}'")
+        if self.vision.lector_activo():
+            self.vision.detener_lector_pantalla()
 
-        try:
-            if self.vision.lector_activo():
-                logger.info("ChatEngine: deteniendo lector previo...")
-                self.vision.detener_lector_pantalla_si_activo()
-        except Exception as e:
-            logger.warning(f"No se pudo detener lector previo: {e}")
-
-        def _on_descripcion(descripcion):
-            logger.info(f"ChatEngine._on_descripcion: recibida descripción ({len(descripcion)} chars)")
-            self._enviar_al_chat(
-                "🔍 **ANÁLISIS DE PANTALLA — Por zonas**\n\n" + descripcion,
-                "system"
+        def _on_captura(captura):
+            if captura is None:
+                self._enviar_al_chat("🎥 La ventana se cerró: detuve el lector de pantalla.", "system")
+                self.lector_pantalla_activo = False
+                return
+            self._interpretar_imagenes(
+                [comun.a_jpeg(captura.imagen)], captura.descripcion,
+                "Di en 2 o 3 frases qué está haciendo el usuario en esta captura de su pantalla "
+                "y avísale si hay un error o algo importante.",
+                al_terminar=self.vision.lector_listo,
+                vigente=self.vision.lector_activo,
             )
-            self._procesar_descripcion_con_ollama(descripcion)
 
-        msg = self.vision.iniciar_lector_pantalla(
-            titulo_ventana=titulo_ventana,
-            callback_descripcion=_on_descripcion
-        )
+        msg = self.vision.iniciar_lector_pantalla(titulo_ventana, _on_captura)
         self._enviar_al_chat(msg, "system")
-        self.lector_pantalla_activo = True
+        self._desactivar_thinking()
+        self.lector_pantalla_activo = self.vision.lector_activo()
         self.lector_ventana_titulo = titulo_ventana or "Pantalla completa"
 
-        logger.info("ChatEngine: lector iniciado con callback interno")
-
     def _detener_lector_pantalla(self):
-        msg = self.vision.detener_lector_pantalla()
         self.lector_pantalla_activo = False
         self.lector_ventana_titulo = None
-        return msg
+        return self.vision.detener_lector_pantalla()
 
     def _describir_pantalla_una_vez(self):
         self._activar_thinking()
@@ -549,211 +577,76 @@ class ChatEngine(QObject):
 
         def _capturar():
             try:
-                descripcion = self.vision.describir_pantalla_una_vez()
+                captura = self.vision.describir_pantalla_una_vez()
             except Exception as e:
-                self._enviar_al_chat(f"❌ Error capturando: {e}", "eter")
+                logger.error(f"Captura de pantalla: {type(e).__name__}: {e}")
+                captura = None
+            if captura is None:
+                self._enviar_al_chat("❌ No pude capturar la pantalla.", "eter")
                 self._desactivar_thinking()
                 return
-
-            self._enviar_al_chat(
-                "🔍 **ANÁLISIS DE PANTALLA — Por zonas**\n\n" + descripcion,
-                "system"
+            self._interpretar_imagenes(
+                [comun.a_jpeg(captura.imagen, 1600)], captura.descripcion,
+                "Esta es la pantalla del usuario ahora mismo. Explica qué aplicación o página es, "
+                "qué contenido tiene y qué es lo importante.",
             )
-            self._procesar_descripcion_con_ollama(descripcion)
 
-        hilo = threading.Thread(target=_capturar, daemon=True)
-        hilo.start()
+        threading.Thread(target=_capturar, daemon=True).start()
 
-    # ============================================================
-    # PROCESAMIENTO DE DESCRIPCIÓN CON OLLAMA
-    # ============================================================
-    def _procesar_descripcion_con_ollama(self, descripcion):
+    def _interpretar_imagenes(self, imagenes, evidencia, tarea, al_terminar=None, vigente=None):
+        """
+        Le pasa las imágenes al modelo de visión, junto con lo que midió el
+        análisis matemático. Sin modelo de visión, se interpreta solo lo medido.
+        vigente: si devuelve False al llegar la respuesta, ya no interesa.
+        """
         self._activar_thinking()
-
-        if not self.conversation.ollama_disponible:
-            self.conversation.ollama_disponible = self.conversation._check_ollama()
-
-        if not self.conversation.ollama_disponible:
+        extra = {}
+        modelo = ollama_service.modelos["vision"]
+        if "vision" in ollama_service.capacidades(modelo):
+            extra["imagenes"] = imagenes
+        elif ollama_service.check_disponible():
+            extra["modelo"] = ollama_service.modelos["general"]
             self._enviar_al_chat(
-                "⚠️ Ollama no está corriendo. No puedo interpretar la pantalla.",
-                "system"
-            )
-            self._desactivar_thinking()
-            return
+                f"⚠️ `{modelo}` no está instalado o no ve imágenes: solo uso las formas y el texto "
+                "detectados. Elige otro con `usa el modelo [nombre] para visión`.", "system")
 
-        prompt = (
-            "El usuario tiene la siguiente descripción POR ZONAS de lo que hay en su pantalla ahora mismo "
-            "(generada por visión por computadora + OCR):\n\n"
-            "-----\n"
-            f"{descripcion}\n"
-            "-----\n\n"
-            "Tu trabajo:\n"
-            "1. Cuenta qué está viendo el usuario, zona por zona, en lenguaje natural.\n"
-            "2. Identifica qué tipo de aplicación, web o contenido es (si puedes).\n"
-            "3. Extrae TODOS los TÉRMINOS DESCONOCIDOS o conceptos que aparezcan en el texto detectado.\n"
-            "4. Devuelve tu respuesta en DOS partes con este formato EXACTO:\n\n"
-            "INTERPRETACIÓN:\n"
-            "<tu interpretación aquí, máximo 4 párrafos>\n\n"
-            "DESCONOCIDOS: término1 | término2 | término3\n\n"
-            "5. Si no hay términos desconocidos, escribe 'DESCONOCIDOS: ninguno'.\n"
-            "6. Habla como Éter: directo, con tuteo, sin rodeos.\n"
-        )
+        def _fin():
+            self._desactivar_thinking()
+            if al_terminar:
+                al_terminar()
 
         def _on_exito(respuesta):
-            interpretacion = respuesta
-            terminos = []
-
-            match_int = re.search(r"INTERPRETACIÓN:\s*(.+?)(?=DESCONOCIDOS:|$)",
-                                  respuesta, re.IGNORECASE | re.DOTALL)
-            if match_int:
-                interpretacion = match_int.group(1).strip()
-
-            match_desc = re.search(r"DESCONOCIDOS:\s*(.+?)$",
-                                   respuesta, re.IGNORECASE | re.DOTALL)
-            if match_desc:
-                lista = match_desc.group(1).strip()
-                if lista.lower() not in ("ninguno", "none", ""):
-                    terminos = [t.strip() for t in lista.split("|") if t.strip()]
-
-            interpretacion = re.sub(r"\n?DESCONOCIDOS:.*$", "", interpretacion,
-                                    flags=re.IGNORECASE | re.DOTALL).strip()
-
-            if latex_engine.es_texto_cientifico(interpretacion):
-                interpretacion = latex_engine.convertir_a_latex(interpretacion)
-
-            if interpretacion:
-                self._enviar_al_chat(
-                    "🧠 **INTERPRETACIÓN**\n\n" + interpretacion,
-                    "eter"
-                )
-
-            if terminos:
-                self._definir_terminos(terminos)
-            else:
-                self._enviar_al_chat(
-                    "✅ No detecté términos desconocidos que valga la pena definir.",
-                    "eter"
-                )
-
-            self._desactivar_thinking()
+            if vigente is None or vigente():
+                self._enviar_al_chat("👁️ " + respuesta, "eter")
+                if self.modo_charla:    # para poder seguir platicando de la imagen
+                    self.conversation.recordar("(Te mostré una imagen)", respuesta)
+            _fin()
 
         def _on_error(error):
-            logger.error(f"Ollama (descripción pantalla): {error}")
-            self._enviar_al_chat(
-                f"❌ Ollama no pudo procesar la descripción: {error}",
-                "eter"
-            )
-            self._desactivar_thinking()
+            if vigente is None or vigente():
+                self._enviar_al_chat(f"❌ No pude interpretar la imagen: {error}", "eter")
+            _fin()
 
         self.conversation.responder_async(
-            prompt,
+            tarea,
             callback_exito=_on_exito,
             callback_error=_on_error,
-            contexto_extra="Estás interpretando una descripción de pantalla por zonas.",
+            contexto_extra=(
+                "Medido por visión por computadora (el OCR puede tener errores; "
+                f"si contradice a la imagen, manda la imagen):\n-----\n{evidencia}\n-----"),
             guardar_en_historial=False,
-            modo=OllamaMode.VISION
-        )
-
-    # ============================================================
-    # DEFINIR TÉRMINOS CON BRAVE SEARCH + OLLAMA
-    # ============================================================
-    def _definir_terminos(self, terminos):
-        if not terminos:
-            return
-
-        vistos = set()
-        limpios = []
-        for t in terminos:
-            t_clean = t.strip().strip('.,;:').strip()
-            if len(t_clean) < 3:
-                continue
-            key = t_clean.lower()
-            if key in vistos:
-                continue
-            vistos.add(key)
-            limpios.append(t_clean)
-
-        if not limpios:
-            return
-
-        self._enviar_al_chat(
-            f"🔎 **Buscando {len(limpios)} término(s) en Brave Search:**\n"
-            + "\n".join(f"  • `{t}`" for t in limpios),
-            "system"
-        )
-
-        cola = deque(limpios)
-
-        def _procesar_siguiente():
-            if not cola:
-                return
-
-            termino = cola.popleft()
-            logger.info(f"Términos: buscando '{termino}' ({len(cola)} pendientes)")
-
-            def _on_info_recolectada(info_cruda):
-                logger.info(f"Términos: info para '{termino}' ({len(info_cruda)} chars)")
-                self._definir_con_ollama(termino, info_cruda)
-                t = threading.Timer(1.5, _procesar_siguiente)
-                t.daemon = True
-                t.start()
-
-            self.smart_responder.recolectar_info(
-                query=termino,
-                modo=OllamaMode.RAPIDO,
-                callback=_on_info_recolectada,
-            )
-
-        _procesar_siguiente()
-
-    def _definir_con_ollama(self, termino, texto_brave):
-        if not self.conversation.ollama_disponible:
-            self._enviar_al_chat(
-                f"📚 **{termino}**\n\n{texto_brave[:800] if texto_brave else 'Sin info disponible.'}",
-                "eter"
-            )
-            return
-
-        contexto = (
-            f"Contexto de la búsqueda:\n"
-            f"-----\n"
-            f"{texto_brave[:2000] if texto_brave else 'No se encontró info.'}\n"
-            f"-----"
-        )
-
-        prompt_def = f"Define en 2-3 frases qué es «{termino}». Responde directo, sin rodeos."
-
-        def _on_definicion(respuesta_def):
-            parrafos = [p.strip() for p in respuesta_def.split("\n") if p.strip()]
-            texto_limpio = "\n".join(parrafos[:3])
-            bloque = f"📚 **{termino}**\n\n{texto_limpio}"
-            self._enviar_al_chat(bloque, "eter")
-
-        def _on_definicion_error(err):
-            logger.error(f"Ollama definición '{termino}': {err}")
-            self._enviar_al_chat(
-                f"📚 **{termino}**\n\n"
-                f"No pude generar una definición con IA, pero esto encontré:\n\n"
-                f"{texto_brave[:800] if texto_brave else 'Sin info.'}",
-                "eter"
-            )
-
-        self.conversation.responder_async(
-            prompt_def,
-            callback_exito=_on_definicion,
-            callback_error=_on_definicion_error,
-            contexto_extra=contexto,
-            guardar_en_historial=False,
-            modo=OllamaMode.RAPIDO
+            modo=OllamaMode.VISION,
+            **extra,
         )
 
     # ============================================================
     # RESPONDER CON OLLAMA (método unificado)
     # ============================================================
-    def _responder_con_ollama(self, text=None, texto_original=None, contexto_extra="", modo=None, respaldo=""):
+    def _responder_con_ollama(self, text=None, texto_original=None, contexto_extra="", modo=None, respaldo="", pregunta=""):
         """
         respaldo: resultado de una búsqueda. Si viene, la respuesta no usa ni
         guarda historial, y si Ollama falla se muestra ese texto tal cual.
+        pregunta: lo que se buscó, para recordarlo junto con la respuesta.
         """
         self._activar_thinking()
 
@@ -779,12 +672,16 @@ class ChatEngine(QObject):
 
         es_codigo = modo_usado == OllamaMode.CODIGO
         contexto_completo = contexto_extra
+        if not es_codigo and not respaldo:
+            contexto_completo += self.contexto.para_modelo()
         if not es_codigo and self.context.get("tema_actual"):
             contexto_completo += f"\nTema actual: {self.context['tema_actual']}. "
         if not es_codigo and self.context.get("entidad_actual"):
             contexto_completo += f"\nEntidad mencionada: {self.context['entidad_actual']}. "
 
         def _on_exito(respuesta):
+            if pregunta:
+                self.contexto.recordar_respuesta(pregunta, respuesta)
             if not es_codigo and latex_engine.es_texto_cientifico(respuesta):
                 respuesta = latex_engine.convertir_a_latex(respuesta)
             self._enviar_al_chat(respuesta, "eter")
@@ -811,55 +708,119 @@ class ChatEngine(QObject):
             contexto_extra=contexto_completo,
             guardar_en_historial=not respaldo,
             modo=modo_usado,
+            # Con datos en la mano, menos creatividad
+            temperatura=0.4 if respaldo else None,
         )
 
     # ============================================================
-    # X-RAY / VIDEO
+    # MODELOS
+    # ============================================================
+    def _show_modelos(self):
+        instalados = ollama_service.listar_modelos()
+        if not instalados:
+            return "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?"
+        usos = {"general": "charla y búsquedas", "codigo": "código", "vision": "visión"}
+        lineas = []
+        for m in instalados:
+            activo = ", ".join(usos[r] for r, x in ollama_service.modelos.items() if x == m)
+            ve = " 👁️" if "vision" in ollama_service.capacidades(m) else ""
+            lineas.append(f"• `{m}`{ve}" + (f" ← **{activo}**" if activo else ""))
+        return ("🧠 **Modelos instalados** (👁️ = ve imágenes)\n\n" + "\n".join(lineas)
+                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código` / `... para visión`"
+                "\nProbar: `compara modelos: [pregunta]`")
+
+    def _cambiar_modelo(self, nombre, rol):
+        instalados = ollama_service.listar_modelos()
+        exactos = [m for m in instalados if m.lower() in (nombre, f"{nombre}:latest")]
+        opciones = exactos or [m for m in instalados if nombre in m.lower()]
+        if not opciones:
+            return (f"❌ No tienes `{nombre}`. Instalados: " + ", ".join(f"`{m}`" for m in instalados)
+                    if instalados else "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?")
+        if len(opciones) > 1:
+            return "🧠 ¿Cuál de estos? " + ", ".join(f"`{m}`" for m in opciones)
+        if rol == "vision" and "vision" not in ollama_service.capacidades(opciones[0]):
+            return f"❌ `{opciones[0]}` no puede ver imágenes."
+        ollama_service.cambiar_modelo(rol, opciones[0])
+        uso = {"general": "charla y búsquedas", "codigo": "el modo código", "vision": "visión"}[rol]
+        return f"🧠 Ahora uso **{opciones[0]}** para {uso}. La primera respuesta tarda más, mientras carga."
+
+    def _comparar_modelos(self, pedido, contexto, modo):
+        """La misma pregunta y los mismos datos para cada modelo, uno tras otro."""
+        modelos = [m for m in ollama_service.listar_modelos()
+                   if "insert" not in ollama_service.capacidades(m)]     # los de código no resumen
+        if not modelos:
+            self._enviar_al_chat("⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?", "eter")
+            self._desactivar_thinking()
+            return
+        self._enviar_al_chat(
+            "🧠 Comparando " + ", ".join(f"**{m}**" for m in modelos) + " con los mismos datos...", "system")
+        inicio = [time.monotonic()]
+
+        def _recibir(modelo):
+            def _cb(texto):
+                ahora = time.monotonic()
+                self._enviar_al_chat(
+                    f"🧠 **{modelo}** ({ahora - inicio[0]:.0f} s, incluye cargarlo)\n\n{texto}", "eter")
+                inicio[0] = ahora
+                if modelo == modelos[-1]:
+                    self._desactivar_thinking()
+            return _cb
+
+        for m in modelos:
+            self.conversation.responder_async(
+                pedido, callback_exito=_recibir(m), callback_error=_recibir(m),
+                contexto_extra=contexto, guardar_en_historial=False,
+                modo=modo, modelo=m, temperatura=0.4)
+
+    # ============================================================
+    # IMAGEN / VIDEO
     # ============================================================
     def _handle_xray(self, ruta):
         self._activar_thinking()
-        self._enviar_al_chat(f"🔬 Analizando imagen con X-Ray: `{ruta}`", "system")
+        self._enviar_al_chat(f"🔬 Analizando imagen: `{ruta}`", "system")
 
-        def _cb(informe, txt, png):
-            mensaje = "🔬 **Análisis X-Ray completado**\n\n"
-            mensaje += informe[:2000]
-            if len(informe) > 2000:
-                mensaje += "\n\n...(informe completo en archivo)"
+        def _on_imagen(jpeg, evidencia):
+            if jpeg is None:
+                self._enviar_al_chat(f"❌ {evidencia}", "eter")
+                self._desactivar_thinking()
+                return
+            self._interpretar_imagenes([jpeg], evidencia, "Explica qué muestra esta imagen.")
+
+        def _on_informe(txt, png):
             if txt:
-                mensaje += f"\n\n📄 Informe: `{txt}`"
-            if png:
-                mensaje += f"\n🖼️ Gráfico: `{png}`"
-            self._enviar_al_chat(mensaje, "eter")
-            self._desactivar_thinking()
+                self._enviar_al_chat(
+                    f"🔬 **Análisis X-Ray guardado**\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
 
-        self.vision.analizar_imagen(ruta, callback=_cb)
+        self.vision.analizar_imagen(ruta, _on_imagen, _on_informe)
         return None
 
     def _handle_video(self, ruta):
+        if self.vision.video_en_proceso():
+            return "🎬 Todavía estoy con el video anterior. Dame un momento."
         self._activar_thinking()
         self._enviar_al_chat(f"🎬 Analizando video: `{ruta}`", "system")
 
-        def _progreso(actual, total):
-            if self.parent_window and hasattr(self.parent_window, 'status_label'):
-                try:
-                    pct = int(actual / max(total, 1) * 100)
-                    self.parent_window.status_label.setText(f"◉ Procesando video... {pct}%")
-                except Exception:
-                    pass
+        def _on_imagenes(imagenes, segundos):
+            if imagenes is None:
+                self._enviar_al_chat(f"❌ {segundos}", "eter")
+                self._desactivar_thinking()
+                return
+            tiempos = ", ".join(f"{s:.1f}" for s in segundos)
+            self._interpretar_imagenes(
+                imagenes, f"Fotogramas tomados en los segundos {tiempos}.",
+                "Estas imágenes son fotogramas del MISMO video, en orden. Cuenta qué pasa en el video "
+                "y cómo avanza. No los describas uno por uno.")
 
-        def _cb(informe, txt, mp4):
-            mensaje = "🎬 **Análisis de video completado**\n\n"
-            mensaje += informe[:2500]
-            if len(informe) > 2500:
-                mensaje += "\n\n...(informe completo en archivo)"
-            if txt:
-                mensaje += f"\n\n📄 Informe: `{txt}`"
-            if mp4:
-                mensaje += f"\n🎞️ Video: `{mp4}`"
-            self._enviar_al_chat(mensaje, "eter")
-            self._desactivar_thinking()
+        def _on_informe(txt, mp4):
+            self.signal_status.emit("conectado")
+            self._enviar_al_chat(
+                f"🎬 **Análisis de movimiento guardado**\n📄 `{txt}`\n🎞️ `{mp4}`" if txt
+                else "⚠️ No pude completar el análisis de movimiento del video.", "system")
 
-        self.vision.analizar_video(ruta, callback=_cb, progreso_callback=_progreso)
+        self.vision.analizar_video(
+            ruta, _on_imagenes, _on_informe,
+            progreso_callback=lambda n, total: self.signal_status.emit(
+                f"◉ Procesando video... {int(n / max(total, 1) * 100)}%"))
         return None
 
     # ============================================================
@@ -873,13 +834,20 @@ class ChatEngine(QObject):
             return self.system.play_music(query)
         return self.system.play_youtube(query)
 
-    def _handle_web_search(self, text, query=None):
-        """Busca, compara y resume. `query` evita interpretar `text` como comando."""
+    def _handle_web_search(self, text, query=None, comparar=False):
+        """
+        Busca, compara y resume. `query` evita interpretar `text` como comando.
+        comparar: en vez de un resumen, uno por cada modelo instalado.
+        """
         motor = None
         if query is None:
             query, motor = intent_router.extraer_busqueda_web(text)
         if not query:
             return "🔍 ¿Qué quieres buscar en la web?"
+        # "¿y cuánto cuesta?" -> "cuánto cuesta F-22 Raptor"
+        original = query
+        resuelta = self.contexto.resolver(query)
+        query, sigue = resuelta.consulta, resuelta.seguimiento
         self.context["ultima_busqueda"] = query
 
         # Motor explícito ("en google"): abrirlo en el navegador del usuario
@@ -893,7 +861,10 @@ class ChatEngine(QObject):
 
         self._activar_thinking()
         self._enviar_al_chat(
-            f"🔍 **Buscando:** {query}\n🎛️ Modo {modo.name.capitalize().replace('Rapido', 'Rápido')}: "
+            f"🔍 **Buscando:** {query}\n"
+            + (f"🧭 Siguiendo con **{self.contexto.tema}** (`nuevo tema` para soltarlo)\n"
+               if sigue and query != original else "") +
+            f"🎛️ Modo {modo.name.capitalize().replace('Rapido', 'Rápido')}: "
             f"{ALCANCE[modo][0]} páginas", "system")
 
         def _on_info_recolectada(info_cruda):
@@ -910,18 +881,27 @@ class ChatEngine(QObject):
                 return
 
             logger.info(f"SmartResponder: info recolectada ({len(info_cruda)} chars) → Ollama")
+            previo = self.contexto.para_modelo() if sigue else ""
+            self.contexto.registrar(query, self.smart_responder.ultimos_titulos, sigue)
+            logger.info(f"🧭 Tema: '{self.contexto.tema}' (seguimiento={sigue})")
             contexto = (
+                f"{previo}\n"
                 "DATOS RECOPILADOS DE BÚSQUEDA WEB "
                 "(úsalos como fuente de verdad, no inventes):\n"
                 "-----\n"
                 f"{info_cruda}\n"
                 "-----"
             )
+            pedido = f"Usando solo los datos recopilados, responde a fondo: {query}\n{LARGO[modo]}"
+            if comparar:
+                self._comparar_modelos(pedido, contexto, modo)
+                return
             self._responder_con_ollama(
-                texto_original=f"Usando solo los datos recopilados, responde y resume: {query}",
+                texto_original=pedido,
                 contexto_extra=contexto,
                 modo=modo,
-                respaldo=info_cruda
+                respaldo=info_cruda,
+                pregunta=query,
             )
 
         self.smart_responder.recolectar_info(
@@ -948,8 +928,11 @@ class ChatEngine(QObject):
                 self._enviar_al_chat(f"⚠️ {error}", "eter")
                 self._desactivar_thinking()
                 return
+            self.contexto.registrar(pregunta, self.smart_responder.ultimos_titulos)
             self._responder_con_ollama(
-                texto_original=pregunta or "Resume lo más importante de estas páginas.",
+                texto_original=(pregunta or "Resume lo más importante de estas páginas.")
+                + "\n" + LARGO[self._modo_busqueda()],
+                pregunta=pregunta or "resumen de las páginas",
                 contexto_extra=(
                     "DATOS DE LAS PÁGINAS QUE ELIGIÓ EL USUARIO "
                     "(úsalos como fuente de verdad, no inventes):\n"
@@ -1115,6 +1098,8 @@ class ChatEngine(QObject):
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo
 💬 **Charla con Ollama:** `modo charla` / `modo comandos`
 🎤 **Voz:** `activa la escucha` / `deja de escuchar`
+🧭 **Seguir el tema:** pregunta `¿y cuánto cuesta?` / `tema actual` / `nuevo tema`
+🧠 **Modelos:** `modelos` / `usa el modelo [nombre]` / `compara modelos: [pregunta]`
 💻 **Código con Qwen:** `modo código` / `modo comandos` para salir
 🎛️ **Nivel de búsqueda:** `modo rápido` (3 páginas) / `modo inteligente` (6) / `modo profundo` (15+)
 🔊 **Volumen:** `subir volumen` / `bajar volumen` / `volumen 50`
@@ -1123,10 +1108,9 @@ class ChatEngine(QObject):
 🌐 **Web:** `busca [término]` / `busca [término] en google` / `abre youtube` / `abre ejemplo.com`
 🔬 **Visión:**
 • `elegir ventana` — Selector visual
-• `lector de pantalla` — Análisis continuo con Ollama
-• `describe mi pantalla` — Análisis puntual
-• `analiza imagen ruta.jpg` — X-Ray
-• `analiza video ruta.mp4` — Video
+• `lector de pantalla` — Te avisa cuando algo cambia
+• `describe mi pantalla` — Un vistazo
+• `analiza imagen ruta.jpg` / `analiza video ruta.mp4` (o elígelos en 🧩 Módulos)
 • `detén el lector de pantalla`
 • `carpeta de visión`
 🧮 **Ciencia:** Pregúntame lo que sea

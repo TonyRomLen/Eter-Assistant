@@ -64,6 +64,7 @@ class Seccion:
     ruta: tuple                     # títulos padres, del h1 hacia abajo
     texto: str
     sitio: str = ""
+    h1: tuple = ()                  # <h1> de la página (o su <title>)
     contexto: dict = field(default_factory=dict)
     arbol: dict = field(default_factory=dict)
     puntaje: float = 0.0
@@ -83,6 +84,7 @@ class _LectorHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.titulo_pagina = ""
+        self.h1 = []
         self.secciones = []         # [nivel, titulo, ruta, [bloques]]
         self._omitir = []
         self._pila = []             # [(nivel, titulo)]
@@ -143,6 +145,8 @@ class _LectorHTML(HTMLParser):
             return
         while self._pila and self._pila[-1][0] >= nivel:
             self._pila.pop()
+        if nivel == 1:
+            self.h1.append(titulo)
         ruta = tuple(t for _, t in self._pila)
         self._pila.append((nivel, titulo))
         self.secciones.append([nivel, titulo, ruta, []])
@@ -176,8 +180,10 @@ def extraer_secciones(html: str, url: str) -> list:
     lector.feed(html)
     lector._cerrar_bloque()
     sitio = re.sub(r"^www\.", "", urlparse(url).netloc.lower())
+    # "Agujero negro - Wikipedia" -> "Agujero negro"
+    h1 = tuple(lector.h1[:2]) or (re.split(r"\s[-|–—]\s", _espacios(lector.titulo_pagina))[0],)
     return [
-        Seccion(url=url, nivel=n, titulo=t, ruta=r, texto=_unir(b), sitio=sitio)
+        Seccion(url=url, nivel=n, titulo=t, ruta=r, texto=_unir(b), sitio=sitio, h1=h1)
         for n, t, r, b in lector.secciones
         if b and not _RUIDO.search(normalizar(t)) and not _TITULO_INUTIL.match(normalizar(t).strip(" :."))
     ]

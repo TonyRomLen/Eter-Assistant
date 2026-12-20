@@ -45,6 +45,7 @@ class RecolectorThread(QThread):
         self.navegador = navegador
         self.urls = urls            # enlaces dados por el usuario: no se busca
         self.error = ""
+        self.titulos = []           # [(sitio, h1, subtítulos)] para el contexto
 
     def run(self):
         """Ejecuta la búsqueda. SIEMPRE emite algo (texto o vacío)."""
@@ -79,6 +80,9 @@ class RecolectorThread(QThread):
         if not self.urls:
             self.aviso.emit(f"📄 Leí **{len(utiles)} páginas**. Comparando y resumiendo...")
 
+        self.titulos = [
+            (secs[0].sitio, list(secs[0].h1), [s.titulo for s in secs if s.nivel > 1])
+            for _, secs in utiles]
         analisis = text_analyzer.analizar(
             [s for _, secs in utiles for s in secs], self.query, caracteres, secciones)
         if not analisis:
@@ -142,6 +146,7 @@ class SmartResponder:
         self.chat_engine = None
         self._hilos = []
         self.ultimo_error = ""
+        self.ultimos_titulos = []
         self.navegador = NavegadorBusqueda()
 
         logger.info("SmartResponder (v31 - scraping + análisis matemático) inicializado")
@@ -173,6 +178,7 @@ class SmartResponder:
     def _lanzar(self, hilo, callback):
         def _on_info(texto):
             self.ultimo_error = hilo.error
+            self.ultimos_titulos = hilo.titulos
             try:
                 callback(texto)
             except Exception as e:

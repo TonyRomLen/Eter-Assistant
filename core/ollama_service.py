@@ -6,6 +6,10 @@ Servicio centralizado de Ollama.
 ✅ NUNCA rechaza peticiones: las encola.
 """
 
+import base64
+import json
+import os
+import re
 import threading
 import time
 from collections import deque
@@ -39,11 +43,20 @@ class OllamaMode(IntEnum):
     CODIGO = 4        # Programación con Qwen Coder, sin búsqueda
 
 
-# Configuración por modo
+# Modelo de cada tarea. Lo que elija el usuario se guarda en data/modelos.json
+MODELOS_DEFECTO = {
+    "general": "llama3.1:8b",       # charla y resumen de búsquedas
+    "codigo": "qwen2.5-coder:7b",
+    "vision": "qwen3.5:9b",         # debe poder ver imágenes
+}
+RUTA_MODELOS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "modelos.json")
+
+# Configuración por modo. Los tiempos incluyen cargar el modelo en la GPU (~1 min)
 MODE_CONFIG = {
     OllamaMode.RAPIDO: {
-        "timeout": 30,
-        "num_predict": 250,
+        "timeout": 120,
+        "num_predict": 400,
         "temperature": 0.7,
         "top_p": 0.85,
         "incluir_historial": False,
@@ -51,15 +64,6 @@ MODE_CONFIG = {
         "sistema_prompt_largo": False,
     },
     OllamaMode.INTELIGENTE: {
-        "timeout": 90,
-        "num_predict": 500,
-        "temperature": 0.8,
-        "top_p": 0.9,
-        "incluir_historial": True,
-        "personalidad_completa": True,
-        "sistema_prompt_largo": True,
-    },
-    OllamaMode.PROFUNDO: {
         "timeout": 180,
         "num_predict": 900,
         "temperature": 0.8,
@@ -68,20 +72,29 @@ MODE_CONFIG = {
         "personalidad_completa": True,
         "sistema_prompt_largo": True,
     },
+    OllamaMode.PROFUNDO: {
+        "timeout": 300,
+        "num_predict": 2000,
+        "temperature": 0.8,
+        "top_p": 0.9,
+        "incluir_historial": True,
+        "personalidad_completa": True,
+        "sistema_prompt_largo": True,
+    },
     OllamaMode.VISION: {
-        "timeout": 60,
+        "rol": "vision",
+        "timeout": 240,
         "num_predict": 800,
-        "temperature": 0.7,
+        "temperature": 0.4,
         "top_p": 0.9,
         "incluir_historial": False,
         "personalidad_completa": False,
         "sistema_prompt_largo": False,
     },
     OllamaMode.CODIGO: {
-        "modelo": "qwen2.5-coder:7b",
+        "rol": "codigo",
         "timeout": 240,
         "num_predict": 3000,
-        "num_ctx": 8192,
         "temperature": 0.2,
         "top_p": 0.9,
         "incluir_historial": True,
@@ -106,6 +119,9 @@ class OllamaRequest:
     callback_exito: Callable = field(compare=False, default=None)
     callback_error: Callable = field(compare=False, default=None)
     etiqueta: str = field(compare=False, default="")
+    modelo: Optional[str] = field(compare=False, default=None)
+    imagenes: list = field(compare=False, default_factory=list)     # bytes JPEG/PNG
+    temperatura: Optional[float] = field(compare=False, default=None)
 
 
 # ============================================================
@@ -122,9 +138,11 @@ class OllamaService:
     _instance = None
     _lock = threading.Lock()
 
-    OLLAMA_URL = "http://localhost:11434/api/chat"
-    OLLAMA_TAGS = "http://localhost:11434/api/tags"
-    MODELO = "llama3.1:8b"
+    # 127.0.0.1 y no "localhost": en Windows este último añade 2 s a cada llamada
+    OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
+    OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
+    OLLAMA_SHOW = "http://127.0.0.1:11434/api/show"
+    NUM_CTX = 8192      # igual para todos: cambiarlo obliga a recargar el modelo
 
     def __new__(cls):
         """Singleton."""
@@ -151,6 +169,15 @@ class OllamaService:
         self._ollama_disponible_cache = None
         self._ultimo_check = 0
 
+        self._capacidades = {}
+        self.modelos = dict(MODELOS_DEFECTO)
+        try:
+            with open(RUTA_MODELOS, encoding="utf-8") as f:
+                guardados = json.load(f)
+            self.modelos.update({k: v for k, v in guardados.items() if k in self.modelos})
+        except (OSError, ValueError):
+            pass                    # primera vez: se usan los de defecto
+
         logger.info("OllamaService inicializado (singleton, 4 modos)")
 
     # ============================================================
@@ -172,6 +199,41 @@ class OllamaService:
         self._ultimo_check = ahora
         return self._ollama_disponible_cache
 
+    # ============================================================
+    # MODELOS
+    # ============================================================
+    def modelo_para(self, modo: OllamaMode) -> str:
+        return self.modelos[MODE_CONFIG[modo].get("rol", "general")]
+
+    def listar_modelos(self) -> list:
+        try:
+            datos = requests.get(self.OLLAMA_TAGS, timeout=3).json()
+            return sorted(m["name"] for m in datos["models"])
+        except Exception as e:
+            logger.error(f"No se pudieron listar los modelos: {e}")
+            return []
+
+    def capacidades(self, modelo: str) -> list:
+        """['completion', 'vision', 'thinking'...]. [] si no se pudo saber."""
+        if modelo not in self._capacidades:
+            try:
+                r = requests.post(self.OLLAMA_SHOW, json={"model": modelo}, timeout=5)
+                r.raise_for_status()
+                self._capacidades[modelo] = r.json().get("capabilities", [])
+            except Exception as e:
+                logger.warning(f"No se pudo consultar {modelo}: {e}")
+                return []
+        return self._capacidades[modelo]
+
+    def cambiar_modelo(self, rol: str, modelo: str):
+        self.modelos[rol] = modelo
+        logger.info(f"🧠 Modelo de {rol}: {modelo}")
+        try:
+            with open(RUTA_MODELOS, "w", encoding="utf-8") as f:
+                json.dump(self.modelos, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            logger.error(f"No se pudo guardar {RUTA_MODELOS}: {e}")
+
     def encolar(
         self,
         prompt: str,
@@ -183,6 +245,9 @@ class OllamaService:
         contexto_extra: str = "",
         historial: Optional[list] = None,
         etiqueta: str = "",
+        modelo: Optional[str] = None,
+        imagenes: Optional[list] = None,
+        temperatura: Optional[float] = None,
     ) -> int:
         """
         Encola una petición a Ollama. Devuelve el request_id.
@@ -203,6 +268,9 @@ class OllamaService:
                 callback_exito=callback_exito,
                 callback_error=callback_error or (lambda err: logger.error(f"Ollama error: {err}")),
                 etiqueta=etiqueta or f"req_{req_id}",
+                modelo=modelo,
+                imagenes=imagenes or [],
+                temperatura=temperatura,
             )
             self._cola.append(request)
             self._reordenar_cola()
@@ -318,27 +386,31 @@ class OllamaService:
         if cfg["incluir_historial"] and request.historial:
             mensajes.extend(request.historial)
 
-        mensajes.append({"role": "user", "content": request.prompt})
+        mensaje = {"role": "user", "content": request.prompt}
+        if request.imagenes:
+            mensaje["images"] = [base64.b64encode(i).decode() for i in request.imagenes]
+        mensajes.append(mensaje)
 
-        modelo = cfg.get("modelo", self.MODELO)
-        opciones = {
-            "temperature": cfg["temperature"],
-            "top_p": cfg["top_p"],
-            "num_predict": cfg["num_predict"],
+        modelo = request.modelo or self.modelo_para(request.modo)
+        cuerpo = {
+            "model": modelo,
+            "messages": mensajes,
+            "stream": False,
+            "options": {
+                "temperature": cfg["temperature"] if request.temperatura is None else request.temperatura,
+                "top_p": cfg["top_p"],
+                "num_predict": cfg["num_predict"],
+                "num_ctx": self.NUM_CTX,
+            },
         }
-        if "num_ctx" in cfg:
-            opciones["num_ctx"] = cfg["num_ctx"]
+        if "thinking" in self.capacidades(modelo):
+            cuerpo["think"] = False     # si no, gasta la respuesta razonando en voz alta
 
         try:
             t0 = time.time()
             r = requests.post(
                 self.OLLAMA_URL,
-                json={
-                    "model": modelo,
-                    "messages": mensajes,
-                    "stream": False,
-                    "options": opciones,
-                },
+                json=cuerpo,
                 timeout=cfg["timeout"]
             )
             dt = time.time() - t0
@@ -353,7 +425,8 @@ class OllamaService:
                 return
 
             data = r.json()
-            respuesta = data.get("message", {}).get("content", "").strip()
+            respuesta = data.get("message", {}).get("content", "")
+            respuesta = re.sub(r"<think>.*?</think>", "", respuesta, flags=re.DOTALL).strip()
 
             if not respuesta:
                 request.callback_error("Ollama devolvió una respuesta vacía.")
@@ -366,7 +439,7 @@ class OllamaService:
 
             logger.info(
                 f"✅ Ollama respondió [id={request.request_id}] "
-                f"({len(respuesta)} chars en {dt:.1f}s)"
+                f"({modelo}, {len(respuesta)} chars en {dt:.1f}s)"
             )
             logger.info(f"🔔 [DIAG] Llamando callback_exito para id={request.request_id}...")
             try:

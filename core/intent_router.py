@@ -153,6 +153,25 @@ def detectar_modo(texto: str):
             "programacion": "codigo"}.get(m.group(1), m.group(1))
 
 
+_ROLES = {"codigo": "codigo", "programar": "codigo", "vision": "vision", "imagenes": "vision"}
+
+
+def extraer_modelo(texto: str):
+    """'usa el modelo qwen3.5 para código' -> ('qwen3.5', 'codigo'), o None."""
+    m = re.fullmatch(
+        r"(?:usa|usar|pon|cambia|cambiar)(?: al?| el)* modelo (\S+)"
+        r"(?: (?:para|en)(?: el| la| las)? (?:modo )?(codigo|programar|vision|imagenes|charla|busquedas?|todo))?",
+        normalizar(limpiar(texto)))
+    return (m.group(1), _ROLES.get(m.group(2), "general")) if m else None
+
+
+def extraer_comparacion(texto: str):
+    """'compara modelos: qué es un turbofán' -> 'qué es un turbofán' ('' sin pregunta), o None."""
+    texto = limpiar(texto)
+    m = re.match(r"compara(?:r)?(?: los)? modelos\b[\s:,]*(?:con\b)?[\s:,]*", normalizar(texto))
+    return texto[m.end():].strip(" ¿?") if m else None
+
+
 def es_programacion(texto: str, comando: str) -> bool:
     """En modo código: ¿el mensaje habla de código aunque parezca un comando?"""
     if "\n" in texto.strip():
@@ -333,6 +352,16 @@ def detectar_comando(texto: str):
     m = re.fullmatch(r"(?:(?:pon|activa|cambia|cambiar)(?: al?)?(?: el)? )?tema (oscuro|eter)", t)
     if m:
         return "tema oscuro" if m.group(1) == "oscuro" else "tema éter"
+    if re.fullmatch(r"(?:ver |lista(?:r)? )?(?:los )?modelos", t):
+        return "modelos"
+    if extraer_modelo(texto):
+        return "cambiar_modelo"
+    if extraer_comparacion(texto) is not None:
+        return "comparar_modelos"
+    if re.fullmatch(r"(?:(?:nuevo|otro|cambia(?:r)?(?: de| el)?|olvida(?:r)?(?: el)?) tema)", t):
+        return "nuevo_tema"
+    if re.fullmatch(r"(?:ver )?(?:el )?(?:tema actual|contexto)", t):
+        return "tema_actual"
     if re.match(r"cd(?:\s|$)", t):
         return "navegar"
 

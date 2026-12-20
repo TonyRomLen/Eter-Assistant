@@ -10,6 +10,10 @@ import numpy as np
 import cv2
 
 from utils.logger import logger
+from . import comun
+
+MAX_LADO = 1600                     # las fotos grandes se reducen antes de analizar
+MAX_FIGURAS = 150
 
 try:
     import matplotlib
@@ -59,10 +63,11 @@ class XRayEngine:
             return False
 
         self.ruta = ruta
-        self.imagen = cv2.imread(ruta)
+        self.imagen = comun.leer_imagen(ruta)
         if self.imagen is None:
             logger.error(f"X-Ray: no se pudo leer {ruta}")
             return False
+        self.imagen = comun.reducir(self.imagen, MAX_LADO)
 
         self.grises = cv2.cvtColor(self.imagen, cv2.COLOR_BGR2GRAY)
         self.imagen_hsl = cv2.cvtColor(self.imagen, cv2.COLOR_BGR2HLS)
@@ -121,7 +126,8 @@ class XRayEngine:
     # ============================================================
     def extraer_contornos(self):
         contornos, _ = cv2.findContours(self.bordes, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-        self.contornos = [c for c in contornos if cv2.contourArea(c) > self.area_minima]
+        self.contornos = sorted((c for c in contornos if cv2.contourArea(c) > self.area_minima),
+                                key=cv2.contourArea, reverse=True)[:MAX_FIGURAS]
         logger.info(f"X-Ray: {len(self.contornos)} contornos")
         return self.contornos
 
@@ -136,10 +142,6 @@ class XRayEngine:
             coords = np.where(mascara == 255)
             if len(coords[0]) == 0:
                 continue
-
-            h_vals = self.imagen_hsl[coords[0], coords[1], 0]
-            s_vals = self.imagen_hsl[coords[0], coords[1], 1]
-            l_vals = self.imagen_hsl[coords[0], coords[1], 2]
 
             M = cv2.moments(cnt)
             cx = int(M['m10'] / M['m00']) if M['m00'] != 0 else 0
@@ -162,7 +164,7 @@ class XRayEngine:
                 'area': area,
                 'perimetro': perimetro,
                 'centro': (cx, cy),
-                'paleta_hsl': (float(np.mean(h_vals)), float(np.mean(s_vals)), float(np.mean(l_vals))),
+                'paleta_hsl': comun.hsl_de_pixeles(self.imagen[coords]),
                 'aspecto': aspecto,
                 'compacidad': compacidad,
                 'num_esquinas': len(approx),
@@ -198,7 +200,8 @@ class XRayEngine:
                     m = fig['mascara'][y:y_end, x:x_end]
                     if np.sum(m) == 0:
                         continue
-                    l_sub = self.imagen_hsl[y:y_end, x:x_end, 2][m == 255]
+                    # OpenCV guarda H, L, S: la luz es el canal 1
+                    l_sub = self.imagen_hsl[y:y_end, x:x_end, 1][m == 255]
                     if len(l_sub) > 0:
                         gradientes.append({
                             'x': (x + x_end) // 2,
@@ -227,15 +230,14 @@ class XRayEngine:
     # PROFUNDIDAD
     # ============================================================
     def calcular_profundidad(self):
-        for i, fig_a in enumerate(self.figuras):
-            nivel = 0
-            for j, fig_b in enumerate(self.figuras):
-                if i == j:
-                    continue
-                inter = np.logical_and(fig_a['mascara'], fig_b['mascara'])
-                if np.sum(inter) > 0:
-                    nivel += 1
-            fig_a['nivel_profundidad'] = nivel
+        if self.figuras:
+            # Máscaras en pequeño como filas de una matriz: M·Mᵀ dice cuáles se enciman
+            m = np.stack([
+                cv2.resize(f['mascara'], (160, 160), interpolation=cv2.INTER_AREA).ravel() > 0
+                for f in self.figuras]).astype(np.float32)
+            niveles = np.sum(m @ m.T > 0, axis=1) - 1
+            for fig, nivel in zip(self.figuras, niveles):
+                fig['nivel_profundidad'] = max(0, int(nivel))
 
         figuras_nivel_0 = [f for f in self.figuras if f['nivel_profundidad'] == 0]
         if figuras_nivel_0:
@@ -253,7 +255,7 @@ class XRayEngine:
     def reconocer_objetos(self):
         for fig in self.figuras:
             h, s, l = fig['paleta_hsl']
-            color = self._nombre_color(h, s, l)
+            color = comun.nombre_color(h, s, l).capitalize()
             forma = self._clasificar_forma(fig)
             fig['color_nombre'] = color
             fig['forma'] = forma
@@ -275,29 +277,6 @@ class XRayEngine:
         if num > 6:
             return "Círculo" if fig['compacidad'] > 0.07 else f"Polígono de {num} lados"
         return "Forma irregular"
-
-    def _nombre_color(self, h, s, l):
-        if s < 20:
-            if l > 80:
-                return "Blanco"
-            if l < 20:
-                return "Negro"
-            return "Gris"
-        if h < 15 or h > 345:
-            return "Rojo"
-        if h < 45:
-            return "Naranja"
-        if h < 80:
-            return "Amarillo"
-        if h < 160:
-            return "Verde"
-        if h < 210:
-            return "Cian"
-        if h < 260:
-            return "Azul"
-        if h < 320:
-            return "Violeta"
-        return "Rosa"
 
     # ============================================================
     # INFORME
