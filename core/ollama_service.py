@@ -6,6 +6,7 @@ Servicio centralizado de Ollama.
 ✅ NUNCA rechaza peticiones: las encola.
 """
 
+import base64
 import json
 import os
 import re
@@ -46,6 +47,7 @@ class OllamaMode(IntEnum):
 MODELOS_DEFECTO = {
     "general": "llama3.1:8b",       # charla y resumen de búsquedas
     "codigo": "qwen2.5-coder:7b",
+    "vision": "qwen3.5:9b",         # pone contexto a las figuras detectadas; "" = apagado
 }
 RUTA_MODELOS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "modelos.json")
@@ -81,7 +83,7 @@ MODE_CONFIG = {
     },
     OllamaMode.VISION: {
         "timeout": 240,
-        "num_predict": 800,
+        "num_predict": 1200,
         "temperature": 0.2,
         "top_p": 0.9,
         "incluir_historial": False,
@@ -118,6 +120,8 @@ class OllamaRequest:
     etiqueta: str = field(compare=False, default="")
     modelo: Optional[str] = field(compare=False, default=None)
     temperatura: Optional[float] = field(compare=False, default=None)
+    imagenes: list = field(compare=False, default_factory=list)     # JPEG
+    formato: Optional[dict] = field(compare=False, default=None)    # esquema JSON de la respuesta
 
 
 # ============================================================
@@ -243,6 +247,8 @@ class OllamaService:
         etiqueta: str = "",
         modelo: Optional[str] = None,
         temperatura: Optional[float] = None,
+        imagenes: Optional[list] = None,
+        formato: Optional[dict] = None,
     ) -> int:
         """
         Encola una petición a Ollama. Devuelve el request_id.
@@ -265,6 +271,8 @@ class OllamaService:
                 etiqueta=etiqueta or f"req_{req_id}",
                 modelo=modelo,
                 temperatura=temperatura,
+                imagenes=imagenes or [],
+                formato=formato,
             )
             self._cola.append(request)
             self._reordenar_cola()
@@ -380,7 +388,10 @@ class OllamaService:
         if cfg["incluir_historial"] and request.historial:
             mensajes.extend(request.historial)
 
-        mensajes.append({"role": "user", "content": request.prompt})
+        mensaje = {"role": "user", "content": request.prompt}
+        if request.imagenes:
+            mensaje["images"] = [base64.b64encode(i).decode() for i in request.imagenes]
+        mensajes.append(mensaje)
 
         modelo = request.modelo or self.modelo_para(request.modo)
         cuerpo = {
@@ -394,6 +405,8 @@ class OllamaService:
                 "num_ctx": self.NUM_CTX,
             },
         }
+        if request.formato:
+            cuerpo["format"] = request.formato
         if "thinking" in self.capacidades(modelo):
             cuerpo["think"] = False     # si no, gasta la respuesta razonando en voz alta
 

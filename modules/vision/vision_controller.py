@@ -7,6 +7,7 @@ import os
 import threading
 
 from utils.logger import logger
+from . import contexto
 from .screen_reader import ScreenReader, informe_para_chat
 from .video_analyzer import VideoAnalyzer
 from .xray_engine import XRayEngine
@@ -27,15 +28,21 @@ class VisionController:
     # IMAGEN (X-RAY)
     # ============================================================
     def analizar_imagen(self, ruta, callback):
-        """callback(descripcion, ruta_txt, ruta_png), o callback(None, error, None)."""
+        """callback(Analisis, ruta_txt, ruta_png), o callback(None, error, None)."""
         def _run():
             try:
                 if self.xray.analizar(ruta) is None:
                     callback(None, "No pude abrir la imagen. Puede estar dañada o tener un formato raro.", None)
                     return
                 nombre = os.path.splitext(os.path.basename(ruta))[0]
-                callback(informe_para_chat(self.xray),
-                         self.xray.guardar_informe(f"xray_{nombre}.txt"),
+                figuras = self.xray.principales(contexto.MAX_FIGURAS)
+                imagenes = [contexto.jpeg(self.xray.imagen)]
+                if figuras:
+                    imagenes.append(contexto.jpeg(contexto.numerar(self.xray.imagen, figuras)))
+                self._informe_imagen = f"xray_{nombre}.txt"
+                numeros = [n for n, _ in figuras]
+                callback(contexto.Analisis(informe_para_chat(self.xray), imagenes, numeros, self.xray.pistas(numeros)),
+                         self.xray.guardar_informe(self._informe_imagen),
                          self.xray.visualizar_y_guardar(f"xray_{nombre}.png"))
             except Exception as e:
                 logger.error(f"VisionController X-Ray: {type(e).__name__}: {e}")
@@ -47,14 +54,14 @@ class VisionController:
     # VIDEO
     # ============================================================
     def analizar_video(self, ruta, callback, progreso_callback=None):
-        """callback(descripcion, ruta_txt, ruta_mp4), o callback(None, error, None)."""
+        """callback(Analisis, ruta_txt, ruta_mp4), o callback(None, error, None)."""
         def _run():
             try:
                 self.video = VideoAnalyzer()
                 if self.video.procesar(ruta, frame_callback=progreso_callback) is None:
                     callback(None, "No pude abrir el video.", None)
                     return
-                callback(self.video.resumen() or "No se detectaron objetos en el video.",
+                callback(self.video.analisis(),
                          self.video.guardar_informe(), self.video.nombre_video_salida)
             except Exception as e:
                 logger.error(f"VisionController video: {type(e).__name__}: {e}")
@@ -63,6 +70,17 @@ class VisionController:
         self._hilo_video = threading.Thread(target=_run, daemon=True)
         self._hilo_video.start()
 
+    def contexto_imagen(self, nombres) -> str:
+        """Añade qué es cada figura al informe y devuelve la lista de figuras con su nombre."""
+        self.xray.poner_contexto(nombres)
+        self.xray.guardar_informe(self._informe_imagen)
+        return self.xray.describir(contexto.MAX_FIGURAS)
+
+    def contexto_video(self, nombres) -> str:
+        self.video.poner_contexto(nombres)
+        self.video.guardar_informe()
+        return self.video.resumen()
+
     def video_en_proceso(self):
         return self._hilo_video is not None and self._hilo_video.is_alive()
 
@@ -70,7 +88,7 @@ class VisionController:
     # PANTALLA
     # ============================================================
     def iniciar_lector_pantalla(self, titulo_ventana, callback):
-        """callback(descripcion), o callback(None) si la ventana se cerró."""
+        """callback(Analisis), o callback(None) si la ventana se cerró."""
         if titulo_ventana:
             if not self.screen.seleccionar_ventana(titulo_ventana):
                 return f"❌ No encontré la ventana: {titulo_ventana}"

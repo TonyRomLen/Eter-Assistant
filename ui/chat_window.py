@@ -486,6 +486,12 @@ class ChatWindow(QMainWindow):
             act = QAction(texto, self)
             act.triggered.connect(lambda checked=False, f=accion: f())
             menu.addAction(act)
+        act_contexto = QAction("🧠  Contexto en imágenes (modelo)", self)
+        act_contexto.setCheckable(True)
+        act_contexto.triggered.connect(lambda checked: self.add_message(
+            self.chat_engine._set_contexto_vision(checked), "system"))
+        menu.aboutToShow.connect(lambda: act_contexto.setChecked(self.chat_engine.contexto_vision_activo()))
+        menu.addAction(act_contexto)
         menu.addSeparator()
 
         act_voz = QAction("🎤  Escucha por voz", self)

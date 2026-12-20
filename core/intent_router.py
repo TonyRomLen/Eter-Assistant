@@ -165,6 +165,13 @@ def extraer_modelo(texto: str):
     return (m.group(1), _ROLES.get(m.group(2), "general")) if m else None
 
 
+def extraer_contexto_vision(texto: str):
+    """'desactiva el contexto de imágenes' -> False, 'activa...' -> True, o None."""
+    m = re.fullmatch(r"(activa|enciende|pon|desactiva|apaga|quita)(?:r)?(?: el)? contexto (?:de|en)(?: las?)? "
+                     r"(?:vision|imagen|imagenes)", normalizar(limpiar(texto)))
+    return m.group(1) in ("activa", "enciende", "pon") if m else None
+
+
 def extraer_comparacion(texto: str):
     """'compara modelos: qué es un turbofán' -> 'qué es un turbofán' ('' sin pregunta), o None."""
     texto = limpiar(texto)
@@ -354,6 +361,8 @@ def detectar_comando(texto: str):
         return "tema oscuro" if m.group(1) == "oscuro" else "tema éter"
     if re.fullmatch(r"(?:ver |lista(?:r)? )?(?:los )?modelos", t):
         return "modelos"
+    if extraer_contexto_vision(texto) is not None:
+        return "contexto_vision"
     if extraer_modelo(texto):
         return "cambiar_modelo"
     if extraer_comparacion(texto) is not None:

@@ -20,6 +20,7 @@ from modules.web_search import WebSearch
 from modules.system_control import SystemControl
 from modules.memory_db import MemoryDB
 from modules.window_manager import WindowManager
+from modules.vision import contexto as contexto_vision
 from modules.vision.vision_controller import VisionController
 
 from core import intent_router
@@ -29,7 +30,7 @@ from core.personality_engine import PersonalityEngine
 from core.conversation_engine import ConversationEngine
 from core.latex_engine import latex_engine
 from core.smart_responder import ALCANCE, SmartResponder
-from core.ollama_service import OllamaMode, ollama_service
+from core.ollama_service import MODELOS_DEFECTO, OllamaMode, ollama_service
 
 from utils.logger import logger
 
@@ -504,6 +505,8 @@ class ChatEngine(QObject):
             return self._show_modelos()
         elif intencion == "cambiar_modelo":
             return self._cambiar_modelo(*intent_router.extraer_modelo(text))
+        elif intencion == "contexto_vision":
+            return self._set_contexto_vision(intent_router.extraer_contexto_vision(text))
         elif intencion == "comparar_modelos":
             pregunta = intent_router.extraer_comparacion(text) or self.contexto.consulta
             if not pregunta:
@@ -589,35 +592,83 @@ class ChatEngine(QObject):
 
         threading.Thread(target=_capturar, daemon=True).start()
 
-    def _explicar_vision(self, datos, tarea, al_terminar=None, vigente=None):
+    def _explicar_vision(self, analisis, tarea, nombrar=None, video=False, al_terminar=None, vigente=None):
         """
-        Pone en palabras lo que midieron los algoritmos de visión. El modelo solo
-        recibe texto, nunca la imagen; sin Ollama se muestran los datos tal cual.
+        Explica lo que midieron los algoritmos de visión. Con la capa de contexto, un
+        modelo que ve la imagen dice además qué es cada figura; si está apagada o
+        falla, se redacta solo con los datos.
+        nombrar: función({número: qué es}) -> lista de figuras ya con su nombre.
         vigente: si devuelve False al llegar la respuesta, ya no interesa.
         """
         self._activar_thinking()
-        datos = datos[:7000]
 
         def _mostrar(texto):
             if vigente is None or vigente():
                 self._enviar_al_chat("👁️ " + texto, "eter")
+                if self.modo_charla:    # para poder seguir platicando de la imagen
+                    self.conversation.recordar("(Te mostré una imagen)", texto)
             self._desactivar_thinking()
             if al_terminar:
                 al_terminar()
 
-        def _on_exito(respuesta):
-            if self.modo_charla:        # para poder seguir platicando de la imagen
-                self.conversation.recordar("(Te mostré una imagen)", respuesta)
-            _mostrar(respuesta)
+        modelo = ollama_service.modelos["vision"]
+        if not modelo or not analisis.imagenes or "vision" not in ollama_service.capacidades(modelo):
+            self._redactar_datos(analisis.datos, tarea, _mostrar)
+            return
 
+        def _on_contexto(respuesta):
+            try:
+                escena, comentario, nombres = contexto_vision.leer_respuesta(respuesta, analisis.numeros)
+                texto = f"{escena}\n\n{comentario}".strip()
+                if nombres and nombrar:
+                    texto += f"\n\n**Tus figuras, con nombre:**\n```\n{nombrar(nombres)}\n```"
+            except (ValueError, AttributeError, TypeError) as e:
+                logger.warning(f"Contexto de visión inservible: {e}")
+                self._redactar_datos(analisis.datos, tarea, _mostrar)
+                return
+            _mostrar(texto)
+
+        def _on_error(error):
+            logger.warning(f"Contexto de visión: {error}")
+            self._redactar_datos(analisis.datos, tarea, _mostrar)
+
+        instrucciones, formato = contexto_vision.pedido(analisis, tarea, video)
+        ollama_service.encolar(
+            prompt=instrucciones,
+            callback_exito=_on_contexto,
+            callback_error=_on_error,
+            modo=OllamaMode.VISION,
+            modelo=modelo,
+            system_prompt=contexto_vision.SISTEMA,
+            contexto_extra=f"DATOS MEDIDOS:\n-----\n{analisis.datos[:5000]}\n-----",
+            imagenes=analisis.imagenes,
+            formato=formato,
+            etiqueta="contexto_vision",
+        )
+
+    def _redactar_datos(self, datos, tarea, mostrar):
+        """Pone los datos en palabras sin ver la imagen; sin Ollama, los muestra tal cual."""
+        datos = datos[:7000]
         self.conversation.responder_async(
             tarea,
-            callback_exito=_on_exito,
-            callback_error=lambda error: _mostrar(f"Esto es lo que detecté:\n```\n{datos}\n```"),
+            callback_exito=mostrar,
+            callback_error=lambda error: mostrar(f"Esto es lo que detecté:\n```\n{datos}\n```"),
             contexto_extra=f"DATOS MEDIDOS:\n-----\n{datos}\n-----",
             guardar_en_historial=False,
             modo=OllamaMode.VISION,
         )
+
+    def contexto_vision_activo(self):
+        return bool(ollama_service.modelos["vision"])
+
+    def _set_contexto_vision(self, activo):
+        ollama_service.cambiar_modelo("vision", MODELOS_DEFECTO["vision"] if activo else "")
+        if not activo:
+            return "👁️ Contexto **apagado**: la visión usa solo tus algoritmos."
+        modelo = ollama_service.modelos["vision"]
+        if "vision" not in ollama_service.capacidades(modelo):
+            return f"⚠️ Contexto activado, pero `{modelo}` no está disponible. Mientras, uso solo tus algoritmos."
+        return f"👁️ Contexto **activado**: tus algoritmos detectan y miden, y `{modelo}` dice qué es cada figura."
 
     # ============================================================
     # RESPONDER CON OLLAMA (método unificado)
@@ -699,18 +750,16 @@ class ChatEngine(QObject):
         instalados = ollama_service.listar_modelos()
         if not instalados:
             return "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?"
-        usos = {"general": "charla y búsquedas", "codigo": "código"}
+        usos = {"general": "charla y búsquedas", "codigo": "código", "vision": "contexto de imágenes"}
         lineas = []
         for m in instalados:
             activo = ", ".join(usos[r] for r, x in ollama_service.modelos.items() if x == m)
             lineas.append(f"• `{m}`" + (f" ← **{activo}**" if activo else ""))
         return ("🧠 **Modelos instalados**\n\n" + "\n".join(lineas)
-                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código`"
+                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código` / `... para visión`"
                 "\nProbar: `compara modelos: [pregunta]`")
 
     def _cambiar_modelo(self, nombre, rol):
-        if rol == "vision":
-            return "👁️ La visión no usa ningún modelo de imagen: son tus propios algoritmos."
         instalados = ollama_service.listar_modelos()
         exactos = [m for m in instalados if m.lower() in (nombre, f"{nombre}:latest")]
         opciones = exactos or [m for m in instalados if nombre in m.lower()]
@@ -719,8 +768,11 @@ class ChatEngine(QObject):
                     if instalados else "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?")
         if len(opciones) > 1:
             return "🧠 ¿Cuál de estos? " + ", ".join(f"`{m}`" for m in opciones)
+        if rol == "vision" and "vision" not in ollama_service.capacidades(opciones[0]):
+            return f"❌ `{opciones[0]}` no puede ver imágenes."
         ollama_service.cambiar_modelo(rol, opciones[0])
-        uso = {"general": "charla y búsquedas", "codigo": "el modo código"}[rol]
+        uso = {"general": "charla y búsquedas", "codigo": "el modo código",
+               "vision": "el contexto de imágenes"}[rol]
         return f"🧠 Ahora uso **{opciones[0]}** para {uso}. La primera respuesta tarda más, mientras carga."
 
     def _comparar_modelos(self, pedido, contexto, modo):
@@ -764,8 +816,9 @@ class ChatEngine(QObject):
                 self._desactivar_thinking()
                 return
             self._enviar_al_chat(
-                f"🔬 **Análisis X-Ray**\n```\n{datos}\n```\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
-            self._explicar_vision(datos, "Explica qué muestra esta imagen según los datos medidos.")
+                f"🔬 **Análisis X-Ray**\n```\n{datos.datos}\n```\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
+            self._explicar_vision(datos, "Explica qué muestra esta imagen.",
+                                  nombrar=self.vision.contexto_imagen)
 
         self.vision.analizar_imagen(ruta, _on_analisis)
         return None
@@ -783,10 +836,11 @@ class ChatEngine(QObject):
                 self._desactivar_thinking()
                 return
             self._enviar_al_chat(
-                f"🎬 **Movimiento y profundidad**\n{datos}\n📄 `{txt}`\n🎞️ `{mp4}`", "system")
+                f"🎬 **Movimiento y profundidad**\n{datos.datos}\n📄 `{txt}`\n🎞️ `{mp4}`", "system")
             self._explicar_vision(
                 datos, "Son los objetos seguidos en un video. Cuenta qué pasa: qué se mueve, hacia dónde, "
-                "qué se acerca o se aleja (Z) y qué hace la cámara.")
+                "qué se acerca o se aleja (Z) y qué hace la cámara.",
+                nombrar=self.vision.contexto_video, video=True)
 
         self.vision.analizar_video(
             ruta, _on_analisis,
@@ -1083,6 +1137,7 @@ class ChatEngine(QObject):
 • `describe mi pantalla` — Un vistazo
 • `analiza imagen ruta.jpg` / `analiza video ruta.mp4` (o elígelos en 🧩 Módulos)
 • `detén el lector de pantalla`
+• `activa` / `desactiva el contexto de imágenes` — Que un modelo diga qué es cada figura que detectan tus algoritmos
 • `carpeta de visión`
 🧮 **Ciencia:** Pregúntame lo que sea
 🧮 **Analizar páginas:** `analiza [enlaces] sobre [tema]`

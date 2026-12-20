@@ -11,8 +11,9 @@ import numpy as np
 import cv2
 
 from utils.logger import logger
-from . import comun
+from . import comun, contexto
 
+MUESTRAS = 6
 MAX_LADO = 960                      # los videos grandes se analizan reducidos
 
 
@@ -58,6 +59,8 @@ class VideoAnalyzer:
         self.frame_parpadeo = 0
         self.siguiente_objeto = 0
         self.perdidas = []          # figuras que acaban de desaparecer
+        self.muestras = []          # [(fotograma, [(objeto, contorno)])] para la capa de contexto
+        self.contexto = {}          # {objeto: qué es}, si se usó esa capa
         self.capitulos = []
         self.capitulo_actual = self._nuevo_capitulo(0)
 
@@ -500,6 +503,11 @@ class VideoAnalyzer:
             emp = self._emparejar(figuras, figuras_anteriores)
             self._asignar_ids(figuras, figuras_anteriores, emp)
 
+            # Fotogramas repartidos por todo el video
+            if len(self.muestras) < MUESTRAS and (
+                    frame_actual >= self.total_frames * (len(self.muestras) + 0.5) / MUESTRAS):
+                self.muestras.append((frame.copy(), [(f['objeto'], f['contorno']) for f in figuras]))
+
             if ant_gris is not None and self._cambio_escena(ant_gris, grises):
                 self._nuevo_capitulo_desde(frame_actual, figuras)
 
@@ -670,6 +678,8 @@ class VideoAnalyzer:
 
             for id_obj, tray in cap['trayectorias'].items():
                 lineas.append(f"🔹 Objeto {id_obj}:")
+                if id_obj in self.contexto:
+                    lineas.append(f"   Contexto (modelo): {self.contexto[id_obj]}")
                 lineas.append(f"   Apariciones: {len(tray)} frames")
                 if len(tray) >= 2:
                     dist = sum(math.hypot(tray[k][0]-tray[k-1][0], tray[k][1]-tray[k-1][1])
@@ -712,6 +722,26 @@ class VideoAnalyzer:
         lineas.append("=" * 60)
         self.informe = "\n".join(lineas)
 
+    @staticmethod
+    def _principales(cap):
+        """Los objetos que más tiempo aparecen en la escena."""
+        return sorted(cap['movimientos_z'], key=lambda i: -len(cap['movimientos_z'][i]))[:4]
+
+    def analisis(self) -> contexto.Analisis:
+        """Datos y fotogramas con los objetos principales numerados."""
+        ids = list(dict.fromkeys(i for cap in self.capitulos[:6] for i in self._principales(cap)))
+        ids = ids[:contexto.MAX_FIGURAS]
+        imagenes = [contexto.jpeg(contexto.numerar(img, [f for f in figuras if f[0] in ids]), 640)
+                    for img, figuras in self.muestras]
+        vistos = {o for _, figuras in self.muestras for o, _ in figuras}
+        return contexto.Analisis(self.resumen() or "No se detectaron objetos en el video.",
+                                 imagenes, [i for i in ids if i in vistos])
+
+    def poner_contexto(self, nombres):
+        """nombres: {objeto: qué es}. Solo añade; las medidas no cambian."""
+        self.contexto = nombres
+        self._generar_informe()
+
     def resumen(self) -> str:
         """Cámara y movimiento en profundidad, para el chat."""
         lineas = []
@@ -724,7 +754,7 @@ class VideoAnalyzer:
             texto = f"• Escena {n} ({segundos}): cámara {camara}"
             lineas.append(texto)
             # Los que más tiempo aparecen; "estable" solo si casi no hicieron otra cosa
-            for i in sorted(cap['movimientos_z'], key=lambda i: -len(cap['movimientos_z'][i]))[:4]:
+            for i in self._principales(cap):
                 z = cap['movimientos_z'][i]
                 activos = [m for m in z if m != "estable"]
                 estado = max(set(activos), key=activos.count) if len(activos) > len(z) * 0.25 else "estable"
@@ -739,9 +769,10 @@ class VideoAnalyzer:
                     lado = (f"se desplaza {largo:.0f} px, de {donde[0]} a {donde[1]}"
                             + (f", y regresa hasta {donde[2]}" if vuelve else ""))
                 prof = cap['profundidades'][i]
+                es = f" = {self.contexto[i]}" if i in self.contexto else ""
                 z = {"estable": "ni se acerca ni se aleja", "rotando": "rotando"}.get(
                     estado, f"{estado} (Z {prof[0]:.2f} → {prof[-1]:.2f})")
-                lineas.append(f"   ◦ Objeto {i} ({cap['nombres'][i]}): {lado}; {z}")
+                lineas.append(f"   ◦ Objeto {i} ({cap['nombres'][i]}){es}: {lado}; {z}")
         return "\n".join(lineas)
 
     def guardar_informe(self):

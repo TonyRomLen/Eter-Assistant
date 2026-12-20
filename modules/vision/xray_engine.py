@@ -272,6 +272,8 @@ class XRayEngine:
             h, s, l = fig['paleta_hsl']
             lineas.append(f"🔹 OBJETO {fig['id']} (nivel {fig['nivel_profundidad']}):")
             lineas.append(f"   ▶ Nombre: {fig['nombre_objeto']}")
+            if fig.get('contexto'):
+                lineas.append(f"   ▶ Contexto (modelo): {fig['contexto']}")
             if fig['padre'] is not None:
                 lineas.append(f"   ▶ Dentro de: OBJETO {fig['padre']}")
             hijas = [str(f['id']) for f in self.figuras if f['padre'] == fig['id']]
@@ -327,13 +329,35 @@ class XRayEngine:
                     desde, hacia = comun.zona(x1, y1, ancho, alto), comun.zona(x2, y2, ancho, alto)
                     luz = f", luz desde {desde} hacia {hacia}" if desde != hacia else ", con sombra"
                 lineas.append(
-                    f"{'  ' * sangria}- {f['nombre_objeto']} (profundidad {f['nivel_profundidad']}), "
+                    f"{'  ' * sangria}- #{f['id']} {f['nombre_objeto']}"
+                    f"{' = ' + f['contexto'] if f.get('contexto') else ''} (profundidad {f['nivel_profundidad']}), "
                     f"{f['area'] * 100 / self.grises.size:.1f}% de la imagen, "
                     f"{comun.zona(cx, cy, ancho, alto)}{luz}{', CENTRO' if f['es_centro'] else ''}")
                 _rama(f['id'], sangria + 1)
 
         _rama(None, 0)
         return "\n".join(lineas)
+
+    def principales(self, maximo):
+        """[(número, contorno)] de las figuras más grandes."""
+        return [(f['id'], f['contorno']) for f in self.figuras[:maximo]
+                if f['area'] >= self.grises.size * 0.002]
+
+    def pistas(self, numeros):
+        """{número: tamaño y qué otras figuras contiene}"""
+        salida = {}
+        for f in self.figuras:
+            if f['id'] in numeros:
+                hijas = [str(h['id']) for h in self.figuras if h['padre'] == f['id'] and h['id'] in numeros]
+                salida[f['id']] = (f"{f['area'] * 100 / self.grises.size:.1f}% de la imagen"
+                                   + (f", contiene a {', '.join(hijas)}" if hijas else ""))
+        return salida
+
+    def poner_contexto(self, nombres):
+        """nombres: {número de figura: qué es}. Solo añade; las medidas no cambian."""
+        for f in self.figuras:
+            f['contexto'] = nombres.get(f['id'])
+        self.generar_informe()
 
     def leer_texto(self) -> str:
         """Texto de la imagen agrupado por zonas."""

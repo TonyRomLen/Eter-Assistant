@@ -11,7 +11,7 @@ import time
 import cv2
 
 from utils.logger import logger
-from . import comun
+from . import comun, contexto
 from .xray_engine import XRayEngine
 
 INTERVALO = 1.0                     # segundos entre vistazos
@@ -21,12 +21,12 @@ UMBRAL_CAMBIO_ESCENA = 0.20         # parte de la imagen que debe cambiar
 AREA_MINIMA = 200
 
 
-def describir(frame) -> str:
+def describir(frame) -> contexto.Analisis:
     """Figuras y texto de una captura."""
     motor = XRayEngine()
     motor.area_minima = AREA_MINIMA
     motor.analizar_captura(frame)
-    return informe_para_chat(motor)
+    return contexto.Analisis(informe_para_chat(motor), [contexto.jpeg(frame, 1280)])
 
 
 def informe_para_chat(motor) -> str:
