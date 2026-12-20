@@ -731,9 +731,12 @@ class VideoAnalyzer:
         """Datos y fotogramas con los objetos principales numerados."""
         ids = list(dict.fromkeys(i for cap in self.capitulos[:6] for i in self._principales(cap)))
         ids = ids[:contexto.MAX_FIGURAS]
-        imagenes = [contexto.jpeg(contexto.numerar(img, [f for f in figuras if f[0] in ids]), 640)
-                    for img, figuras in self.muestras]
-        vistos = {o for _, figuras in self.muestras for o, _ in figuras}
+        # Primero limpios, para que las marcas no se confundan con la escena
+        marcados = self.muestras[::2]
+        imagenes = [contexto.jpeg(img, 640) for img, _ in self.muestras] + [
+            contexto.jpeg(contexto.numerar(img, [f for f in figuras if f[0] in ids]), 640)
+            for img, figuras in marcados]
+        vistos = {o for _, figuras in marcados for o, _ in figuras}
         return contexto.Analisis(self.resumen() or "No se detectaron objetos en el video.",
                                  imagenes, [i for i in ids if i in vistos])
 

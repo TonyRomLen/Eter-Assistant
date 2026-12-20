@@ -73,7 +73,8 @@ def pedido(analisis: Analisis, tarea: str, video=False) -> tuple:
     propiedades = {"escena": {"type": "string"}, "comentario": {"type": "string"}}
     if analisis.numeros:
         texto.insert(1, (
-            "Las imágenes son fotogramas del mismo video, en orden. Cada objeto conserva su número."
+            "Las primeras imágenes son fotogramas originales de un video, en orden: descríbelo con ellas. "
+            "Las últimas son algunos de esos fotogramas con los objetos marcados; cada uno conserva su número."
             if video else "La primera imagen es la original; la segunda es la misma con las figuras marcadas.")
             + " Contorno amarillo = figura; su número está en un círculo negro, dentro de ella. Contornos, círculos negros y números son marcas añadidas: no existen en la escena, no los menciones.")
         texto.append(
