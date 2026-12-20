@@ -118,6 +118,62 @@ def nombre_color(h, s, l):
 
 
 # ============================================================
+# JERARQUÍA Y PROFUNDIDAD
+# ============================================================
+def arbol_figuras(bordes, area_minima, maximo):
+    """
+    Figuras ordenadas de mayor a menor, con su lugar en el árbol de contornos:
+    [{contorno, area, padre, nivel}]. `padre` es el índice de la figura que la
+    contiene (o None) y `nivel` cuántas figuras tiene detrás: 0 = base.
+    """
+    contornos, jerarquia = cv2.findContours(bordes, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    if jerarquia is None:
+        return []
+    padres = jerarquia[0][:, 3]
+    areas = [cv2.contourArea(c) for c in contornos]
+    figuras, indice = [], {}
+    for i in sorted(range(len(contornos)), key=lambda i: -areas[i]):
+        if areas[i] <= area_minima or len(figuras) >= maximo:
+            break
+        p = padres[i]
+        while p != -1 and p not in indice:
+            p = padres[p]
+        padre = indice[p] if p != -1 else None
+        # Un mismo objeto deja dos contornos: el de fuera y el de dentro del borde
+        if padre is not None and _mismo_borde(contornos[i], figuras[padre]["contorno"]):
+            indice[i] = padre
+            continue
+        indice[i] = len(figuras)
+        figuras.append({
+            "contorno": contornos[i], "area": areas[i], "padre": padre,
+            "nivel": 0 if padre is None else figuras[padre]["nivel"] + 1,
+        })
+    return figuras
+
+
+def _mismo_borde(a, b, margen=8):
+    xa, ya, wa, ha = cv2.boundingRect(a)
+    xb, yb, wb, hb = cv2.boundingRect(b)
+    cerca = max(abs(xa - xb), abs(ya - yb), abs(xa + wa - xb - wb), abs(ya + ha - yb - hb)) <= margen
+    return cerca and cv2.contourArea(a) > 0.6 * cv2.contourArea(b)
+
+
+def mascaras_propias(figuras, forma):
+    """Máscara de cada figura sin lo que tiene encima (sus hijas)."""
+    mascaras = []
+    for f in figuras:
+        m = np.zeros(forma, np.uint8)
+        cv2.drawContours(m, [f["contorno"]], -1, 255, -1)
+        mascaras.append(m)
+    propias = [m.copy() for m in mascaras]
+    for i, f in enumerate(figuras):
+        if f["padre"] is not None:
+            propias[f["padre"]][mascaras[i] > 0] = 0
+    # Si las hijas la tapan por completo, se usa entera
+    return [p if p.any() else m for p, m in zip(propias, mascaras)]
+
+
+# ============================================================
 # OCR
 # ============================================================
 _idioma = None

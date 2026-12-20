@@ -786,10 +786,10 @@ class ChatEngine(QObject):
                 return
             self._interpretar_imagenes([jpeg], evidencia, "Explica qué muestra esta imagen.")
 
-        def _on_informe(txt, png):
+        def _on_informe(txt, png, resumen):
             if txt:
                 self._enviar_al_chat(
-                    f"🔬 **Análisis X-Ray guardado**\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
+                    f"🔬 **Profundidad y jerarquía**\n{resumen}\n📄 `{txt}`" + (f"\n🖼️ `{png}`" if png else ""), "system")
 
         self.vision.analizar_imagen(ruta, _on_imagen, _on_informe)
         return None
@@ -811,10 +811,10 @@ class ChatEngine(QObject):
                 "Estas imágenes son fotogramas del MISMO video, en orden. Cuenta qué pasa en el video "
                 "y cómo avanza. No los describas uno por uno.")
 
-        def _on_informe(txt, mp4):
+        def _on_informe(txt, mp4, resumen):
             self.signal_status.emit("conectado")
             self._enviar_al_chat(
-                f"🎬 **Análisis de movimiento guardado**\n📄 `{txt}`\n🎞️ `{mp4}`" if txt
+                f"🎬 **Movimiento y profundidad**\n{resumen}\n📄 `{txt}`\n🎞️ `{mp4}`" if txt
                 else "⚠️ No pude completar el análisis de movimiento del video.", "system")
 
         self.vision.analizar_video(

@@ -46,51 +46,55 @@ def _clasificar_forma(num_esquinas, aspecto, compacidad):
 
 
 def _figuras(frame):
-    """Figuras grandes: [(área, forma, color, cx, cy)]"""
+    """Figuras grandes con su nivel: el árbol dice qué está dentro de qué."""
+    alto, ancho = frame.shape[:2]
     bordes = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 30, 90)
     bordes = cv2.dilate(bordes, np.ones((3, 3), np.uint8))
-    contornos, _ = cv2.findContours(bordes, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    minimo = frame.shape[0] * frame.shape[1] * 0.002
-    salida = []
-    for cnt in sorted(contornos, key=cv2.contourArea, reverse=True)[:40]:
-        area = cv2.contourArea(cnt)
-        if area < minimo:
-            break
+    figuras = comun.arbol_figuras(bordes, alto * ancho * 0.002, 40)
+    for f, mascara in zip(figuras, comun.mascaras_propias(figuras, (alto, ancho))):
+        cnt = f["contorno"]
         x, y, w, h = cv2.boundingRect(cnt)
-        mascara = np.zeros((h, w), np.uint8)
-        cv2.drawContours(mascara, [cnt], -1, 255, -1, offset=(-x, -y))
-        color = comun.nombre_color(*comun.hsl_de_pixeles(frame[y:y+h, x:x+w][mascara > 0]))
         perimetro = cv2.arcLength(cnt, True)
         esquinas = len(cv2.approxPolyDP(cnt, 0.02 * perimetro, True))
-        forma = _clasificar_forma(esquinas, w / h, area / perimetro ** 2)
-        salida.append((int(area), forma, color, x + w // 2, y + h // 2))
-    return salida
+        f["forma"] = _clasificar_forma(esquinas, w / h, f["area"] / perimetro ** 2)
+        f["color"] = comun.nombre_color(*comun.hsl_de_pixeles(frame[mascara > 0]))
+        f["zona"] = _zona(x + w // 2, y + h // 2, ancho, alto)
+    return figuras
+
+
+def _zona(cx, cy, ancho, alto):
+    return min(2, cy * 3 // alto), min(2, cx * 3 // ancho)
 
 
 def describir(frame) -> str:
-    """Formas, colores y texto de la imagen, agrupados en una cuadrícula de 3x3."""
+    """Jerarquía de figuras con su profundidad, y texto por zonas de 3x3."""
     alto, ancho = frame.shape[:2]
+    partes = []
 
-    def zona(cx, cy):
-        return min(2, cy * 3 // alto), min(2, cx * 3 // ancho)
+    figuras = _figuras(frame)
+    if figuras:
+        partes.append("FIGURAS (la sangría indica que está dentro de la anterior; "
+                      "nivel 0 = base, más nivel = más al frente):")
+
+        def _rama(padre):
+            for i, f in enumerate(figuras):
+                if f["padre"] == padre:
+                    fila, col = f["zona"]
+                    partes.append(
+                        f"{'  ' * f['nivel']}- nivel {f['nivel']}: {f['forma']} {f['color']}, "
+                        f"{f['area'] * 100 / (alto * ancho):.1f}% de la imagen, {FILAS[fila]} {COLUMNAS[col]}")
+                    _rama(i)
+
+        _rama(None)
 
     zonas = {}
-    for area, forma, color, cx, cy in _figuras(frame):
-        zonas.setdefault(zona(cx, cy), ([], []))[0].append(
-            f"{forma} {color} ({area * 100 / (alto * ancho):.0f}% de la imagen)")
     for texto, cx, cy in comun.leer_texto(frame):
-        zonas.setdefault(zona(cx, cy), ([], []))[1].append(texto[:160])
-
-    if not zonas:
-        return "No se detectan formas grandes ni texto."
-    partes = []
-    for (fila, col), (formas, textos) in sorted(zonas.items()):
-        partes.append(f"[{FILAS[fila]}, {COLUMNAS[col]}]")
-        if formas:
-            partes.append("  Formas: " + "; ".join(formas[:4]))
-        if textos:
-            partes.append("  Texto: " + " | ".join(textos[:20]))
-    return "\n".join(partes)[:5000]
+        zonas.setdefault(_zona(cx, cy, ancho, alto), []).append(texto[:160])
+    if zonas:
+        partes.append("TEXTO:")
+        for (fila, col), textos in sorted(zonas.items()):
+            partes.append(f"[{FILAS[fila]}, {COLUMNAS[col]}] " + " | ".join(textos[:20]))
+    return "\n".join(partes)[:5000] or "No se detectan formas grandes ni texto."
 
 
 # ============================================================

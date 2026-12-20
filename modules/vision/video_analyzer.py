@@ -73,6 +73,7 @@ class VideoAnalyzer:
             'profundidades': {},
             'volumenes': {},
             'movimientos_z': {},
+            'nombres': {},
             'movimiento_camara': [],
             'outliers_movimiento': [],
         }
@@ -328,25 +329,34 @@ class VideoAnalyzer:
     # ============================================================
     # MOVIMIENTO Z
     # ============================================================
+    def _silueta(self, fig):
+        """(área, máscara 50x50 recortada al objeto: moverse de lado no es rotar)"""
+        if 'silueta' not in fig:
+            x, y, w, h = cv2.boundingRect(fig['contorno'])
+            mini = cv2.resize(fig['mascara'][y:y+h, x:x+w], (50, 50), interpolation=cv2.INTER_NEAREST)
+            fig['silueta'] = fig['area'], mini > 0
+        return fig['silueta']
+
     def _movimiento_z(self, act, ant):
-        if ant['area'] == 0:
+        """Compara con el último medio segundo: de un frame a otro casi nada cambia."""
+        historia = ant.get('historia', []) + [self._silueta(ant)]
+        act['historia'] = historia[-max(2, int(self.fps / 2)):]
+        area, forma = self._silueta(act)
+        area_antes = act['historia'][0][0]
+        if area_antes == 0:
             return "estable", 0
-        cambio = (act['area'] - ant['area']) / ant['area']
+        cambio = (area - area_antes) / area_antes
 
-        tam = (50, 50)
-        m1 = cv2.resize(act['mascara'], tam, interpolation=cv2.INTER_NEAREST)
-        m2 = cv2.resize(ant['mascara'], tam, interpolation=cv2.INTER_NEAREST)
-        inter = np.logical_and(m1 > 0, m2 > 0).sum()
-        union = np.logical_or(m1 > 0, m2 > 0).sum()
-        sim = inter / union if union > 0 else 0
-
-        if sim > self.umbral_similitud_forma:
-            if cambio > self.umbral_cambio_area:
-                return "acercándose", cambio
-            if cambio < -self.umbral_cambio_area:
-                return "alejándose", cambio
-            return "estable", cambio
-        return "rotando", cambio
+        similitud = min(
+            np.logical_and(forma, f).sum() / max(1, np.logical_or(forma, f).sum())
+            for _, f in act['historia'])
+        if similitud <= self.umbral_similitud_forma:
+            return "rotando", cambio
+        if cambio > self.umbral_cambio_area:
+            return "acercándose", cambio
+        if cambio < -self.umbral_cambio_area:
+            return "alejándose", cambio
+        return "estable", cambio
 
     # ============================================================
     # MOVIMIENTO DE CÁMARA
@@ -524,6 +534,9 @@ class VideoAnalyzer:
 
                     mov_z, _ = self._movimiento_z(fa, fb)
                     self.capitulo_actual['movimientos_z'][i].append(mov_z)
+                    self.capitulo_actual['profundidades'][i].append(fa['profundidad'])
+                    self.capitulo_actual['volumenes'][i].append(fa['volumen_estimado'])
+                    self.capitulo_actual['nombres'].setdefault(i, comun.nombre_color(*fa['paleta_hsl']))
 
                     pos_ini = self.capitulo_actual['posiciones_iniciales'][i]
                     dist_ini = math.hypot(cx_b - pos_ini[0], cy_b - pos_ini[1])
@@ -533,8 +546,6 @@ class VideoAnalyzer:
                         self.capitulo_actual['trayectorias'][i].append((cx_b, cy_b))
                         self.capitulo_actual['puntos_silueta'][i].append(fa['puntos_silueta'])
                         self.capitulo_actual['cambios_luz'][i].append((fa['l_prom'], fb['l_prom']))
-                        self.capitulo_actual['profundidades'][i].append(fa['profundidad'])
-                        self.capitulo_actual['volumenes'][i].append(fa['volumen_estimado'])
 
                         color = self.capitulo_actual['colores'][i]
                         tray = self.capitulo_actual['trayectorias'][i]
@@ -660,6 +671,12 @@ class VideoAnalyzer:
                     for k, v in sorted(conteo.items(), key=lambda x: -x[1]):
                         lineas.append(f"      {k}: {v} frames ({v/len(m)*100:.0f}%)")
 
+                prof = cap['profundidades'].get(id_obj)
+                if prof:
+                    lineas.append(f"   Profundidad (tamaño aparente): {prof[0]:.2f} → {prof[-1]:.2f}")
+                    vol = cap['volumenes'][id_obj]
+                    lineas.append(f"   Volumen estimado: {vol[0]:.0f} → {vol[-1]:.0f}")
+
                 if id_obj in cap['caras'] and cap['caras'][id_obj]:
                     lineas.append(f"   Caras detectadas: {len(cap['caras'][id_obj])}")
                     for k, cara in enumerate(cap['caras'][id_obj], 1):
@@ -673,6 +690,27 @@ class VideoAnalyzer:
         lineas.append("FIN DEL INFORME")
         lineas.append("=" * 60)
         self.informe = "\n".join(lineas)
+
+    def resumen(self) -> str:
+        """Cámara y movimiento en profundidad, para el chat."""
+        lineas = []
+        for n, cap in enumerate(self.capitulos[:6], 1):
+            estados = [m['estado'] for m in cap['movimiento_camara']]
+            if not estados:
+                continue
+            camara = max(set(estados), key=estados.count)
+            texto = f"• Escena {n}: cámara {camara}"
+            lineas.append(texto)
+            # Los que más tiempo aparecen; "estable" solo si casi no hicieron otra cosa
+            for i in sorted(cap['movimientos_z'], key=lambda i: -len(cap['movimientos_z'][i]))[:4]:
+                z = cap['movimientos_z'][i]
+                activos = [m for m in z if m != "estable"]
+                estado = max(set(activos), key=activos.count) if len(activos) > len(z) * 0.25 else "estable"
+                lado = ", se desplaza" if cap['trayectorias'][i] else ""
+                prof = cap['profundidades'][i]
+                lineas.append(f"   ◦ Objeto {i} ({cap['nombres'][i]}): {estado} en Z "
+                              f"({prof[0]:.2f} → {prof[-1]:.2f}){lado}")
+        return "\n".join(lineas)
 
     def guardar_informe(self):
         try:

@@ -30,7 +30,7 @@ class VisionController:
     def analizar_imagen(self, ruta, callback_imagen, callback_informe):
         """
         callback_imagen(jpeg, evidencia) apenas se lee la imagen, o (None, error).
-        callback_informe(ruta_txt, ruta_png) cuando termina el análisis X-Ray.
+        callback_informe(ruta_txt, ruta_png, resumen) cuando termina el análisis X-Ray.
         """
         def _run():
             img = comun.leer_imagen(ruta)
@@ -43,10 +43,11 @@ class VisionController:
                     return
                 nombre = os.path.splitext(os.path.basename(ruta))[0]
                 callback_informe(self.xray.guardar_informe(f"xray_{nombre}.txt"),
-                                 self.xray.visualizar_y_guardar(f"xray_{nombre}.png"))
+                                 self.xray.visualizar_y_guardar(f"xray_{nombre}.png"),
+                                 self.xray.resumen())
             except Exception as e:
                 logger.error(f"VisionController X-Ray: {type(e).__name__}: {e}")
-                callback_informe(None, None)
+                callback_informe(None, None, "")
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -56,7 +57,7 @@ class VisionController:
     def analizar_video(self, ruta, callback_imagenes, callback_informe, progreso_callback=None):
         """
         callback_imagenes([jpeg], [segundos]) con fotogramas repartidos, o (None, error).
-        callback_informe(ruta_txt, ruta_mp4) cuando termina el análisis de movimiento.
+        callback_informe(ruta_txt, ruta_mp4, resumen) cuando termina el análisis de movimiento.
         """
         def _run():
             cuadros = comun.fotogramas(ruta)
@@ -68,12 +69,13 @@ class VisionController:
                                   [seg for seg, _ in cuadros])
                 self.video = VideoAnalyzer()
                 if self.video.procesar(ruta, frame_callback=progreso_callback) is None:
-                    callback_informe(None, None)
+                    callback_informe(None, None, "")
                     return
-                callback_informe(self.video.guardar_informe(), self.video.nombre_video_salida)
+                callback_informe(self.video.guardar_informe(), self.video.nombre_video_salida,
+                                 self.video.resumen())
             except Exception as e:
                 logger.error(f"VisionController video: {type(e).__name__}: {e}")
-                callback_informe(None, None)
+                callback_informe(None, None, "")
 
         self._hilo_video = threading.Thread(target=_run, daemon=True)
         self._hilo_video.start()

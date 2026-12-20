@@ -49,6 +49,7 @@ class XRayEngine:
         self.imagen_hsl = None
         self.bordes = None
         self.contornos = []
+        self.arbol = []             # jerarquía: ver comun.arbol_figuras
         self.figuras = []
         self.informe = ""
 
@@ -125,9 +126,8 @@ class XRayEngine:
     # CONTORNOS
     # ============================================================
     def extraer_contornos(self):
-        contornos, _ = cv2.findContours(self.bordes, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-        self.contornos = sorted((c for c in contornos if cv2.contourArea(c) > self.area_minima),
-                                key=cv2.contourArea, reverse=True)[:MAX_FIGURAS]
+        self.arbol = comun.arbol_figuras(self.bordes, self.area_minima, MAX_FIGURAS)
+        self.contornos = [f['contorno'] for f in self.arbol]
         logger.info(f"X-Ray: {len(self.contornos)} contornos")
         return self.contornos
 
@@ -136,9 +136,9 @@ class XRayEngine:
     # ============================================================
     def analizar_figuras(self):
         self.figuras = []
-        for i, cnt in enumerate(self.contornos):
-            mascara = np.zeros(self.grises.shape, dtype=np.uint8)
-            cv2.drawContours(mascara, [cnt], -1, 255, -1)
+        # Color y luz se miden sin lo que cada figura tiene encima
+        mascaras = comun.mascaras_propias(self.arbol, self.grises.shape)
+        for i, (cnt, mascara) in enumerate(zip(self.contornos, mascaras)):
             coords = np.where(mascara == 255)
             if len(coords[0]) == 0:
                 continue
@@ -147,7 +147,7 @@ class XRayEngine:
             cx = int(M['m10'] / M['m00']) if M['m00'] != 0 else 0
             cy = int(M['m01'] / M['m00']) if M['m00'] != 0 else 0
 
-            area = len(coords[0])
+            area = int(cv2.contourArea(cnt))
             perimetro = cv2.arcLength(cnt, True)
             x, y, w, h = cv2.boundingRect(cnt)
             aspecto = w / h if h > 0 else 0
@@ -170,6 +170,7 @@ class XRayEngine:
                 'num_esquinas': len(approx),
                 'w': w, 'h': h,
                 'nivel_profundidad': 0,
+                'padre': None,
                 'gradiente': {'tiene_sombra': False},
                 'es_centro': False,
                 'nombre_objeto': "Desconocido",
@@ -184,9 +185,13 @@ class XRayEngine:
     # ============================================================
     def calcular_gradientes(self):
         for fig in self.figuras:
-            coords = fig['coords']
-            y_min, y_max = np.min(coords[0]), np.max(coords[0])
-            x_min, x_max = np.min(coords[1]), np.max(coords[1])
+            # Sin el borde: su difuminado no es una sombra
+            mascara = cv2.erode(fig['mascara'], np.ones((7, 7), np.uint8))
+            if not mascara.any():
+                mascara = fig['mascara']
+            coords = np.where(mascara == 255)
+            y_min, y_max = int(coords[0].min()), int(coords[0].max())
+            x_min, x_max = int(coords[1].min()), int(coords[1].max())
             alto = y_max - y_min + 1
             ancho = x_max - x_min + 1
             paso_y = max(1, alto // self.tamano_subzona)
@@ -197,7 +202,7 @@ class XRayEngine:
                 for x in range(x_min, x_max + 1, paso_x):
                     y_end = min(y + paso_y, y_max + 1)
                     x_end = min(x + paso_x, x_max + 1)
-                    m = fig['mascara'][y:y_end, x:x_end]
+                    m = mascara[y:y_end, x:x_end]
                     if np.sum(m) == 0:
                         continue
                     # OpenCV guarda H, L, S: la luz es el canal 1
@@ -230,14 +235,11 @@ class XRayEngine:
     # PROFUNDIDAD
     # ============================================================
     def calcular_profundidad(self):
-        if self.figuras:
-            # Máscaras en pequeño como filas de una matriz: M·Mᵀ dice cuáles se enciman
-            m = np.stack([
-                cv2.resize(f['mascara'], (160, 160), interpolation=cv2.INTER_AREA).ravel() > 0
-                for f in self.figuras]).astype(np.float32)
-            niveles = np.sum(m @ m.T > 0, axis=1) - 1
-            for fig, nivel in zip(self.figuras, niveles):
-                fig['nivel_profundidad'] = max(0, int(nivel))
+        # Nivel = cuántas figuras la contienen: 0 es la base, más nivel = más al frente
+        for fig in self.figuras:
+            nodo = self.arbol[fig['id']]
+            fig['nivel_profundidad'] = nodo['nivel']
+            fig['padre'] = nodo['padre']
 
         figuras_nivel_0 = [f for f in self.figuras if f['nivel_profundidad'] == 0]
         if figuras_nivel_0:
@@ -299,7 +301,7 @@ class XRayEngine:
         n_planas = len([f for f in self.figuras if not f['gradiente'].get('tiene_sombra', False)])
 
         lineas.append(f"📌 La imagen muestra {n_figuras} objetos.")
-        lineas.append(f"   • {n_nivel0} están en primer plano.")
+        lineas.append(f"   • {n_nivel0} son la base (nivel 0); el resto está encima o dentro de otra.")
         lineas.append(f"   • {n_planas} son planos (sin relieve).")
         lineas.append("")
 
@@ -307,6 +309,11 @@ class XRayEngine:
             h, s, l = fig['paleta_hsl']
             lineas.append(f"🔹 OBJETO {fig['id']} (nivel {fig['nivel_profundidad']}):")
             lineas.append(f"   ▶ Nombre: {fig['nombre_objeto']}")
+            if fig['padre'] is not None:
+                lineas.append(f"   ▶ Dentro de: OBJETO {fig['padre']}")
+            hijas = [str(f['id']) for f in self.figuras if f['padre'] == fig['id']]
+            if hijas:
+                lineas.append(f"   ▶ Contiene: OBJETO {', '.join(hijas)}")
             lineas.append(f"   ▶ Color: {fig['color_nombre']} (H:{h:.0f}° S:{s:.0f}% L:{l:.0f}%)")
             lineas.append(f"   ▶ Forma: {fig['forma']}")
             lineas.append(f"   ▶ Tamaño: {fig['area']} px")
@@ -324,6 +331,22 @@ class XRayEngine:
         lineas.append("=" * 60)
         self.informe = "\n".join(lineas)
         return self.informe
+
+    # ============================================================
+    # RESUMEN
+    # ============================================================
+    def resumen(self) -> str:
+        """Una línea por nivel, para el chat. Sin letras ni motas (el informe sí las lista)."""
+        if not self.figuras:
+            return ""
+        minimo = self.grises.size * 0.002
+        grandes = [f for f in self.figuras if f['area'] >= minimo] or self.figuras[:5]
+        por_nivel = {}
+        for f in grandes:
+            por_nivel.setdefault(f['nivel_profundidad'], []).append(f['nombre_objeto'])
+        return "\n".join(
+            f"• Nivel {n}: {len(nombres)} figura(s) — " + ", ".join(nombres[:5]) + ("..." if len(nombres) > 5 else "")
+            for n, nombres in sorted(por_nivel.items()))
 
     # ============================================================
     # GUARDAR
