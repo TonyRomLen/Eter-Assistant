@@ -1,0 +1,360 @@
+"""
+Enrutador de comandos de Éter.
+
+Reconoce los comandos explícitos con reglas en código, sin depender de que
+la tabla `comandos` de SQLite tenga datos. Si nada coincide devuelve None y
+el mensaje sigue su camino normal (frases especiales, sinónimos, Ollama).
+"""
+
+import os
+import re
+import unicodedata
+
+# Sitios que se pueden abrir por nombre: "abre youtube"
+SITIOS = {
+    "youtube music": "https://music.youtube.com",
+    "youtube": "https://www.youtube.com",
+    "google drive": "https://drive.google.com",
+    "google maps": "https://maps.google.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "classroom": "https://classroom.google.com",
+    "drive": "https://drive.google.com",
+    "maps": "https://maps.google.com",
+    "facebook": "https://www.facebook.com",
+    "instagram": "https://www.instagram.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "twitter": "https://twitter.com",
+    "tiktok": "https://www.tiktok.com",
+    "reddit": "https://www.reddit.com",
+    "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com",
+    "twitch": "https://www.twitch.tv",
+    "discord": "https://discord.com/app",
+    "github": "https://github.com",
+    "wikipedia": "https://es.wikipedia.org",
+    "amazon": "https://www.amazon.com.mx",
+    "mercado libre": "https://www.mercadolibre.com.mx",
+    "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
+}
+
+# Palabra del usuario -> (consulta para FileSearch, extensiones)
+_IMAGEN = ("image", (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp"))
+_VIDEO = ("video", (".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm"))
+_AUDIO = ("audio", (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg"))
+TIPOS = {
+    "imagen": _IMAGEN, "imagenes": _IMAGEN, "foto": _IMAGEN, "fotos": _IMAGEN,
+    "video": _VIDEO, "videos": _VIDEO,
+    "musica": _AUDIO, "audio": _AUDIO, "audios": _AUDIO,
+    "cancion": _AUDIO, "canciones": _AUDIO,
+}
+EXTENSIONES = {
+    "pdf", "doc", "docx", "txt", "rtf", "odt", "md", "xls", "xlsx", "csv",
+    "ods", "ppt", "pptx", "odp", "jpg", "jpeg", "png", "gif", "bmp", "svg",
+    "webp", "mp4", "avi", "mkv", "mov", "wmv", "flv", "webm", "mp3", "wav",
+    "flac", "m4a", "aac", "ogg", "py", "js", "html", "css", "java", "cpp",
+    "json", "xml", "yaml", "yml", "tsv", "zip", "rar", "7z", "tar", "gz",
+    "stl", "3mf", "exe", "log", "lnk", "tif", "tiff",
+}
+
+CARPETAS = {
+    "descargas": "Downloads", "documentos": "Documents",
+    "escritorio": "Desktop", "imagenes": "Pictures",
+    "musica": "Music", "videos": "Videos",
+}
+
+MOTORES = "google|bing|duckduckgo|wikipedia|github|amazon|twitter|reddit"
+
+_EXT = "|".join(sorted(EXTENSIONES, key=len, reverse=True))
+_CORTESIA = re.compile(
+    r"^(?:(?:oye|hey|eter|por favor|porfa|puedes|podrias|(?:quiero|necesito)(?: que)?)\b[\s,.:;]*)+"
+)
+_BUSCAR = r"(?:busca(?:r|me|rme)?|busques|buscalo|investiga(?:r|me)?|googlea(?:r)?)\b"
+_ENCONTRAR = r"(?:encuentra(?:me)?|encontrar|localiza(?:r)?|muestra(?:me)?|mostrar|lista(?:r)?)\b"
+_ABRIR = r"(?:abre(?:me)?|abrir(?:me)?|abras)\b"
+_IR = r"(?:ve a|ir a|entra a|entrar a|visita|visitar|navega a|llevame a)\b"
+_ANALIZAR = r"(?:analiza(?:r|me)?|resume(?:me)?|resumir|compara(?:r|me)?|lee(?:me)?|leer)\b"
+_WEB = r"\b(?:en|por) (?:internet|la web|la red|linea|brave)\b|\bonline\b"
+_ARCHIVO = (
+    r"\b(?:archivos?|ficheros?|documentos?|carpetas?|pdfs?|descargas|escritorio|"
+    r"mis (?:fotos|imagenes|videos|audios|canciones|documentos)|"
+    r"en mi (?:pc|compu|computadora|disco|equipo|laptop))\b"
+    rf"|\.(?:{_EXT})\b"
+)
+_URL = re.compile(
+    r"https?://\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE
+)
+# Frases que pertenecen a otros bloques de ChatEngine (visión, presencia, modos)
+_RESERVADO = re.compile(
+    rf"^{_BUSCAR} (?:profundo|a fondo|normal)\b"
+    r"|\b(?:lector de pantalla|selector de ventanas|widget|jarvis|presencia)\b"
+)
+
+
+def normalizar(texto: str) -> str:
+    """Minúsculas y sin acentos, conservando la longitud (NFC) del texto."""
+    return "".join(
+        unicodedata.normalize("NFD", c)[0] for c in unicodedata.normalize("NFC", texto).lower()
+    )
+
+
+def limpiar(texto: str) -> str:
+    """Quita signos en los extremos y muletillas: 'Oye Éter, busca x' -> 'busca x'."""
+    texto = unicodedata.normalize("NFC", texto).strip().strip("¿?¡!,;: ").rstrip(".")
+    m = _CORTESIA.match(normalizar(texto))
+    if m and m.end() < len(texto):
+        texto = texto[m.end():]
+    return re.sub(r"[\s,]+por favor$", "", texto, flags=re.IGNORECASE).strip()
+
+
+def _quitar(patron: str, texto: str) -> str:
+    """Borra `patron` (escrito sin acentos) conservando el texto original."""
+    norm = normalizar(texto)
+    partes, pos = [], 0
+    for m in re.finditer(patron, norm):
+        partes.append(texto[pos:m.start()])
+        pos = m.end()
+    partes.append(texto[pos:])
+    return re.sub(r"\s+", " ", " ".join(partes)).strip(" ,.:;\"'")
+
+
+_PREGUNTA = re.compile(
+    r"^(?:(?:a|de|en|por|para|con|desde|hasta) )?"
+    r"(?:que|quien(?:es)?|como|cuando|cuant[oa]s?|donde|cual(?:es)?|explica(?:me)?)\b")
+_SALUDO = re.compile(
+    r"(?:hola|hey|ey|buenas|buen dia|buen[oa]s (?:dias|tardes|noches)|que (?:tal|onda|hay)|"
+    r"como (?:estas|andas|te va)|(?:muchas )?gracias|ok|okay|vale|va|adios|bye|hasta luego|eter)"
+    r"(?:[\s,]+(?:eter|bro|amigo))?")
+
+
+def es_pregunta(texto: str) -> bool:
+    return bool(_PREGUNTA.match(normalizar(limpiar(texto))))
+
+
+def es_saludo(texto: str) -> bool:
+    return bool(_SALUDO.fullmatch(normalizar(texto).strip(" ¿?¡!.,")))
+
+
+# ============================================================
+# EXTRACCIÓN DE DATOS
+# ============================================================
+def extraer_urls(texto: str) -> list:
+    """Todas las URLs del texto, sin repetir."""
+    urls = []
+    # Separar enlaces pegados entre sí: "https://a.com,https://b.com"
+    for m in _URL.finditer(re.sub(r"[\s,;]*(?=https?://)", " ", texto)):
+        url = m.group(0).rstrip(".,;)>\"'")
+        if not url.lower().startswith("http"):
+            if url.rsplit(".", 1)[-1].lower() in EXTENSIONES:
+                continue  # informe.pdf es un archivo, no un dominio
+            url = "https://" + url
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def extraer_pregunta_analisis(texto: str) -> str:
+    """'analiza a.com b.com sobre frenos' -> 'frenos'."""
+    texto = _URL.sub(" ", re.sub(r"[\s,;]*(?=https?://)", " ", limpiar(texto)))
+    texto = _quitar(rf"^{_ANALIZAR}", texto)
+    texto = _quitar(
+        r"^(?:(?:est[aeo]s?|el|la|los|las|y|e|de|en)\b[\s,]*|(?:enlaces?|links?|paginas?|sitios?|articulos?|urls?)\b[\s,:]*)+",
+        texto)
+    return _quitar(r"^(?:y (?:dime|explicame)|sobre|acerca de|para saber|dime)\b", texto)
+
+
+def extraer_url(texto: str):
+    """URL o sitio conocido mencionado en el texto, o None."""
+    urls = extraer_urls(texto)
+    if urls:
+        return urls[0]
+    objetivo = _objetivo_abrir(texto)
+    return SITIOS.get(normalizar(objetivo))
+
+
+def _objetivo_abrir(texto: str) -> str:
+    texto = _quitar(rf"^(?:{_ABRIR}|{_IR})", limpiar(texto))
+    return _quitar(
+        r"^(?:(?:el|la|los|las|un|una|mi)\s+)?"
+        r"(?:(?:pagina|sitio|archivo|documento)(?: web)?\s+)?(?:(?:de|del)\s+)?",
+        texto,
+    )
+
+
+def extraer_objetivo_abrir(texto: str) -> str:
+    """'abre el archivo tarea.pdf' -> 'tarea.pdf'."""
+    return _objetivo_abrir(texto)
+
+
+def extraer_busqueda_web(texto: str):
+    """Devuelve (consulta, motor). Motor None = sin motor explícito."""
+    texto = limpiar(texto)
+    m = re.search(rf"\ben ({MOTORES})\b", normalizar(texto))
+    motor = m.group(1) if m else None
+    if motor is None and re.match(r"googlea", normalizar(texto)):
+        motor = "google"
+    consulta = _quitar(rf"^{_BUSCAR}|\ben (?:{MOTORES})\b|{_WEB}", texto)
+    consulta = _quitar(r"^(?:info(?:rmacion)?\s+)?(?:sobre|acerca de|de)\s+", consulta)
+    return consulta, motor
+
+
+def extraer_youtube(texto: str) -> str:
+    return _quitar(
+        rf"^{_ABRIR}|^(?:reproduce|reproducir|ponme|pon|toca)\b|\b{_BUSCAR}"
+        r"|\b(?:en )?youtube\b(?: y\b)?|\b(?:la |el |un |una )?(?:musica|videos?|cancion)\b(?: del?\b)?",
+        limpiar(texto),
+    )
+
+
+def extraer_busqueda_archivos(texto: str) -> dict:
+    """Devuelve {query, extensiones, tipo, dias, carpeta}."""
+    texto = _quitar(rf"^(?:{_BUSCAR}|{_ENCONTRAR})", limpiar(texto))
+    datos = {"query": "", "extensiones": (), "tipo": None, "dias": None, "carpeta": None}
+
+    # Carpeta: "en la carpeta X", "dentro de X", "en descargas"
+    norm = normalizar(texto)
+    if re.search(r"\ben esta carpeta\b|\baqui\b", norm):
+        datos["carpeta"] = "."  # ChatEngine lo traduce al directorio de `cd`
+        texto = _quitar(r"\ben esta carpeta\b|\baqui\b", texto)
+        norm = normalizar(texto)
+    m = re.search(
+        r"\b(?:en (?:la |mi )?carpeta(?: de)?|dentro de(?: la carpeta)?)\s+(.+)$", norm
+    ) or re.search(
+        rf"\ben (?:el |mi |mis |la )?((?:{'|'.join(CARPETAS)})|[a-z]:[\\/].*|~.*)$", norm
+    )
+    if m:
+        datos["carpeta"] = texto[m.start(1):m.end(1)].strip(" \"'")
+        texto = texto[:m.start()].strip()
+
+    # Fecha
+    norm = normalizar(texto)
+    m = re.search(r"\b(?:ultimos )?(\d+) dias?\b", norm)
+    if m:
+        datos["dias"] = int(m.group(1))
+    elif re.search(r"\bayer\b", norm):
+        datos["dias"] = 2
+    elif re.search(r"\b(?:hoy|recientes?|ultimos?)\b", norm):
+        datos["dias"] = 1
+    if datos["dias"] is not None:
+        texto = _quitar(
+            r"\b(?:de (?:los )?)?(?:ultimos )?\d+ dias?\b|\b(?:de )?(?:ayer|hoy)\b"
+            r"|\b(?:mas )?recientes?\b|\bultimos?\b", texto)
+
+    # Relleno
+    texto = _quitar(
+        r"\ben mi (?:pc|compu|computadora|disco|equipo|laptop)\b"
+        r"|\b(?:archivos?|ficheros?|documentos?|carpetas?)\b"
+        r"|\b(?:de )?(?:tipo|extension|formato)\b"
+        r"|\bque se llamen?\b|\bllamad[oa]s?\b|\bcon (?:el )?nombre\b", texto)
+    texto = _quitar(r"^(?:(?:el|la|los|las|un|una|mi|mis|de|del|sobre)\b\s*)+", texto)
+
+    # Tipo: "pdf", ".pdf", "fotos". Un nombre completo (tarea.pdf) se respeta.
+    restantes = []
+    for palabra in texto.split():
+        n = normalizar(palabra).strip(".,")
+        singular = n[:-1] if n.endswith("s") else n
+        if datos["tipo"] is None and n in TIPOS:
+            datos["tipo"], datos["extensiones"] = TIPOS[n]
+        elif datos["tipo"] is None and (n in EXTENSIONES or singular in EXTENSIONES):
+            ext = "." + (n if n in EXTENSIONES else singular)
+            datos["tipo"], datos["extensiones"] = ext, (ext,)
+        else:
+            restantes.append(palabra)
+
+    texto = " ".join(restantes)
+    datos["query"] = _quitar(r"^(?:(?:el|la|los|las|de|del|sobre)\b\s*)+", texto)
+    return datos
+
+
+def resolver_carpeta(nombre: str) -> str:
+    """'descargas' -> ruta real (también si OneDrive la redirige)."""
+    estandar = CARPETAS.get(normalizar(nombre))
+    if estandar is None:
+        return os.path.expanduser(nombre)
+    home = os.path.expanduser("~")
+    candidatas = [
+        os.path.join(base, n)
+        for base in (os.environ.get("OneDrive"), home) if base
+        for n in (estandar, nombre.capitalize())
+    ]
+    return next((c for c in candidatas if os.path.isdir(c)), os.path.join(home, estandar))
+
+
+# ============================================================
+# DETECCIÓN
+# ============================================================
+def detectar_comando(texto: str):
+    """Devuelve la intención del comando explícito, o None si no es un comando."""
+    t = normalizar(limpiar(texto))
+    if not t or _RESERVADO.search(t):
+        return None
+
+    # --- Sistema ---
+    if re.fullmatch(r"ayuda|help|comandos|(?:ver|lista de) comandos", t):
+        return "ayuda"
+    if re.fullmatch(r"limpiar?(?: (?:el )?chat| (?:la )?pantalla)?", t):
+        return "limpiar"
+    m = re.fullmatch(r"(?:(?:pon|activa|cambia|cambiar)(?: al?)?(?: el)? )?tema (oscuro|eter)", t)
+    if m:
+        return "tema oscuro" if m.group(1) == "oscuro" else "tema éter"
+    if re.match(r"cd(?:\s|$)", t):
+        return "navegar"
+
+    # --- Volumen (anclado: "calcula el volumen de un cubo" no es comando) ---
+    nivel = r"(?: al?| en)? \d+ ?(?:%|por ciento)?"
+    if re.fullmatch(
+        rf"(?:(?:sube|subir|baja|bajar|pon|poner|ajusta|ajustar)(?: el)? )?volumen(?:{nivel})", t
+    ) or re.fullmatch(r"volumen(?: actual)?", t):
+        return "volumen"
+    if re.fullmatch(r"(?:sube|subir|subele|aumenta|aumentar)(?: el| al)? volumen", t):
+        return "subir volumen"
+    if re.fullmatch(r"(?:baja|bajar|bajale|reduce|reducir)(?: el| al)? volumen", t):
+        return "bajar volumen"
+    if re.fullmatch(r"(?:silenciar?|mutear?|mute)(?: (?:el |la )?(?:audio|sonido|volumen|pc))?", t):
+        return "silenciar"
+
+    # --- Ventanas ---
+    if re.fullmatch(r"(?:listar? )?ventanas?", t):
+        return "listar_ventanas"
+    if re.fullmatch(r"(?:listar? )?plantillas", t):
+        return "listar_plantillas"
+    if re.match(r"modo \d+ ventanas? \d", t) or re.match(
+        r"(?:maximizar?|minimizar?|cierra|cerrar|mueve|mover|ventana)\b.*"
+        r"\b(?:ventanas?|todas|izquierda|derecha|arriba|abajo)\b", t
+    ):
+        return "ventana"
+
+    # --- YouTube / música ---
+    if re.match(r"(?:reproduce|reproducir)\b", t):
+        return "youtube"
+    if re.match(r"(?:pon|ponme|toca)\b", t) and re.search(
+        r"\b(?:musica|cancion|videos?|youtube)\b", t
+    ):
+        return "youtube"
+    if "youtube" in t and re.match(rf"(?:{_BUSCAR}|{_ABRIR}.*\b{_BUSCAR})", t):
+        return "youtube"
+
+    # --- Búsquedas ---
+    buscar = re.match(_BUSCAR, t)
+    if buscar or re.match(_ENCONTRAR, t):
+        en_web = re.search(rf"{_WEB}|\ben (?:{MOTORES})\b", t)
+        if re.search(_ARCHIVO, t) and not en_web:
+            return "buscar_archivos"
+        if buscar or en_web:
+            return "buscar_web"
+        return None  # "muéstrame un ejemplo" es conversación
+
+    # --- Analizar enlaces ("\\" = ruta de Windows, la atiende visión) ---
+    if re.match(_ANALIZAR, t) and "\\" not in t and extraer_urls(texto):
+        return "analizar_enlaces"
+
+    # --- Abrir ---
+    if re.match(_ABRIR, t):
+        if extraer_url(texto) or re.search(r"\b(?:pagina|sitio)\b", t):
+            return "abrir_url"
+        return "abrir_archivo"
+    if re.match(_IR, t) and extraer_url(texto):
+        return "abrir_url"
+
+    return None

@@ -1,0 +1,1722 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#2b2b2b">
+<title>Ajedrez — Alan · Alexandra · Bruno · Éter</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow-x: hidden; }
+  body {
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh; min-height: 100dvh;
+    background: #2b2b2b; font-family: system-ui, -apple-system, sans-serif;
+    flex-direction: column; gap: clamp(6px, 1.5vh, 16px);
+    padding: clamp(6px, 1.5vw, 20px);
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  h1 { color: #eee; font-size: clamp(0.9rem, 3.5vw, 1.4rem); text-align: center; }
+  .info {
+    display: flex; gap: clamp(8px, 3vw, 20px); color: #eee;
+    align-items: center; font-size: clamp(0.75rem, 2.8vw, 1rem);
+    flex-wrap: wrap; justify-content: center;
+    position: relative;
+  }
+  #turno { color: #ffd166; font-weight: bold; }
+  #estado { color: #ff6b6b; font-weight: bold; }
+  #quienJuega { color: #7ec8ff; font-weight: bold; font-size: 0.85em; }
+  #relojFinal {
+    color: #ff9f43; font-weight: bold; font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+  }
+  .contenedor {
+    display: flex; gap: clamp(8px, 2vw, 20px);
+    align-items: flex-start; justify-content: center;
+    width: 100%; max-width: 100%;
+    position: relative;
+  }
+  .tablero {
+    display: grid;
+    --lado: min(88vmin, 560px);
+    width: var(--lado); height: var(--lado);
+    grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(8, 1fr);
+    border: clamp(2px, 0.6vw, 4px) solid #111;
+    box-shadow: 0 10px 30px rgba(0,0,0,.5);
+    flex-shrink: 0;
+    position: relative;
+  }
+  .casilla {
+    display: flex; justify-content: center; align-items: center;
+    font-size: calc(var(--lado) / 8 * 0.75);
+    cursor: pointer; user-select: none; line-height: 1;
+    position: relative;
+  }
+  .clara { background: #f0d9b5; }
+  .oscura { background: #b58863; }
+  .seleccionada { outline: 3px solid #ffd166; outline-offset: -3px; }
+  .ultimo-mov { background: rgba(255, 209, 102, 0.45) !important; }
+  .en-jaque { background: radial-gradient(circle, #ff4d4d 30%, transparent 70%) !important; }
+  .movimiento-posible::after {
+    content: ''; position: absolute;
+    width: 28%; height: 28%;
+    background: rgba(0, 200, 0, 0.5); border-radius: 50%;
+  }
+  .movimiento-posible.captura::after {
+    width: 85%; height: 85%; background: transparent;
+    border: clamp(2px, 0.5vw, 4px) solid rgba(255, 0, 0, 0.6);
+    border-radius: 50%;
+  }
+  .blanca { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+  .negra  { color: #111; text-shadow: 0 0 2px #fff; }
+  .panel {
+    background: #1e1e1e; border-radius: 8px;
+    padding: clamp(8px, 1.5vw, 14px); color: #ddd;
+    font-size: clamp(0.7rem, 2.4vw, 0.85rem);
+    width: clamp(140px, 20vw, 200px);
+    max-height: min(88vmin, 560px); overflow-y: auto;
+  }
+  .panel h3 {
+    color: #ffd166; font-size: clamp(0.75rem, 2.5vw, 0.9rem);
+    margin-bottom: 8px; position: sticky; top: 0;
+    background: #1e1e1e; padding-bottom: 4px;
+  }
+  .panel ol { padding-left: clamp(14px, 4vw, 20px); line-height: 1.6; }
+  .controles { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button, select {
+    padding: clamp(8px, 1.5vw, 10px) clamp(14px, 4vw, 20px);
+    border: none; border-radius: 6px; background: #ffd166;
+    font-weight: bold; cursor: pointer;
+    font-size: clamp(0.8rem, 2.6vw, 1rem);
+    min-height: 40px; touch-action: manipulation;
+  }
+  select { background: #444; color: #eee; }
+  button:active { transform: scale(0.97); background: #ffc233; }
+  .burbuja {
+    position: absolute;
+    top: 8px; left: 50%;
+    transform: translateX(-50%);
+    background: #1e1e1e; color: #fff;
+    border: 2px solid #ffd166; border-radius: 12px;
+    padding: 8px 14px;
+    font-size: clamp(0.75rem, 2.4vw, 0.95rem);
+    max-width: min(90vw, 420px);
+    text-align: center; z-index: 50;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.25s ease;
+    box-shadow: 0 4px 16px rgba(0,0,0,.5);
+    line-height: 1.35;
+  }
+  .burbuja.activa { opacity: 1; pointer-events: auto; }
+  .burbuja .nombre {
+    display: block; color: #ffd166; font-weight: bold;
+    font-size: 0.85em; margin-bottom: 2px;
+  }
+  .burbuja::after {
+    content: ''; position: absolute; bottom: -10px; left: 50%;
+    transform: translateX(-50%);
+    border: 8px solid transparent; border-top-color: #ffd166;
+  }
+  .modal {
+    display: none; position: fixed; inset: 0;
+    background: rgba(0,0,0,.85); justify-content: center;
+    align-items: center; z-index: 100; padding: 16px;
+    animation: fadeIn 0.3s ease;
+  }
+  .modal.activo { display: flex; }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .modal-caja {
+    background: #f0d9b5; padding: clamp(12px, 3vw, 20px);
+    border-radius: 10px; display: flex;
+    gap: clamp(6px, 2vw, 12px); max-width: 100%;
+  }
+  .modal-caja span {
+    font-size: clamp(36px, 10vw, 56px); cursor: pointer;
+    padding: clamp(6px, 1.5vw, 10px); border-radius: 6px;
+    transition: .15s; user-select: none;
+  }
+  .modal-caja span:active { background: #b58863; }
+  .modal-ganador .modal-caja {
+    background: linear-gradient(135deg, #ffd166 0%, #ffb347 100%);
+    color: #1a1a1a; flex-direction: column; align-items: center;
+    gap: 16px; padding: clamp(20px, 5vw, 36px);
+    max-width: min(90vw, 480px); text-align: center;
+    border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.7);
+  }
+  .modal-ganador h2 {
+    font-size: clamp(1.4rem, 5vw, 2.2rem);
+    font-weight: 900; letter-spacing: 1px;
+  }
+  .modal-ganador .emoji { font-size: clamp(48px, 12vw, 80px); line-height: 1; }
+  .modal-ganador p { font-size: clamp(0.9rem, 3vw, 1.1rem); font-weight: 600; }
+  .modal-ganador button {
+    background: #1a1a1a; color: #ffd166;
+    padding: 12px 28px; font-size: 1rem;
+    border-radius: 8px; font-weight: bold;
+    cursor: pointer; border: none; min-height: 44px;
+  }
+  .modal-ganador button:active { transform: scale(0.97); background: #333; }
+  @media (max-width: 700px), (orientation: portrait) and (max-width: 900px) {
+    .contenedor { flex-direction: column; align-items: center; gap: 8px; }
+    .tablero { --lado: min(96vw, 60vh, 60dvh); }
+    .panel { width: min(96vw, 70vh); max-height: 22vh; }
+    .panel ol { columns: 2; column-gap: 16px; }
+    h1 { display: none; }
+    .burbuja { top: 4px; }
+  }
+  @media (orientation: landscape) and (max-height: 550px) {
+    body { flex-direction: row; gap: 10px; padding: 6px; align-items: center; }
+    h1 { display: none; }
+    .info {
+      position: absolute; top: 4px; left: 50%;
+      transform: translateX(-50%); font-size: 0.75rem; gap: 12px;
+    }
+    .contenedor { flex-direction: row; }
+    .tablero { --lado: min(88vh, 88dvh); }
+    .panel { width: 160px; max-height: 88vh; }
+    .burbuja { font-size: 0.75rem; padding: 6px 10px; }
+  }
+</style>
+</head>
+<body>
+  <h1>♟️ Ajedrez — Alan · Alexandra · Bruno · Éter</h1>
+  <div class="info">
+    <div id="turno">Turno: Blancas</div>
+    <div id="quienJuega"></div>
+    <div id="relojFinal"></div>
+    <div id="estado"></div>
+  </div>
+  <div class="contenedor">
+    <div class="tablero" id="tablero"></div>
+    <div class="panel">
+      <h3>Movimientos</h3>
+      <ol id="historial"></ol>
+    </div>
+    <div class="burbuja" id="burbuja">
+      <span class="nombre" id="burbujaNombre"></span>
+      <span id="burbujaTexto"></span>
+    </div>
+  </div>
+  <div class="controles">
+    <button id="reset">Reiniciar</button>
+    <select id="modo">
+      <option value="humano-blancas">Yo blancas vs Alan</option>
+      <option value="humano-negras">Yo negras vs Alan</option>
+      <option value="humano-eter">Yo blancas vs Éter</option>
+      <option value="eter-humano">Yo negras vs Éter</option>
+      <option value="alan-alan">Alan vs Alan</option>
+      <option value="alan-alexandra">Alan vs Alexandra</option>
+      <option value="alexandra-alan">Alexandra vs Alan</option>
+      <option value="alan-bruno">Alan vs Bruno</option>
+      <option value="bruno-alan">Bruno vs Alan</option>
+      <option value="alexandra-bruno">Alexandra vs Bruno</option>
+      <option value="bruno-alexandra">Bruno vs Alexandra</option>
+      <option value="alexandra-alexandra">Alexandra vs Alexandra</option>
+      <option value="bruno-bruno">Bruno vs Bruno</option>
+      <option value="eter-alan">Éter vs Alan</option>
+      <option value="alan-eter">Alan vs Éter</option>
+      <option value="eter-alexandra">Éter vs Alexandra</option>
+      <option value="alexandra-eter">Alexandra vs Éter</option>
+      <option value="eter-bruno">Éter vs Bruno</option>
+      <option value="bruno-eter">Bruno vs Éter</option>
+      <option value="eter-eter">Éter vs Éter</option>
+      <option value="humano-humano">2 humanos</option>
+    </select>
+    <select id="nivel">
+      <option value="1">Fácil</option>
+      <option value="2" selected>Medio</option>
+      <option value="3">Difícil</option>
+    </select>
+    <button id="btnSonido" title="Sonido on/off">🔊</button>
+  </div>
+  <div class="modal" id="modalCoronacion">
+    <div class="modal-caja" id="opcionesCoronacion"></div>
+  </div>
+  <div class="modal modal-ganador" id="modalGanador">
+    <div class="modal-caja">
+      <div class="emoji" id="ganadorEmoji">🏆</div>
+      <h2 id="ganadorTitulo">¡Ganador!</h2>
+      <p id="ganadorNombre"></p>
+      <button id="btnRevancha">Revancha</button>
+    </div>
+  </div>
+
+<script>
+// ============================================================
+// 🔊 SONIDOS
+// ============================================================
+let sonidoActivo = true;
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function tono(freq, duracion, tipo = 'sine', volumen = 0.15, cuando = 0) {
+  if (!sonidoActivo) return;
+  const ctx = initAudio(); if (!ctx) return;
+  const t0 = ctx.currentTime + cuando;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = tipo;
+  osc.frequency.setValueAtTime(freq, t0);
+  gain.gain.setValueAtTime(0, t0);
+  gain.gain.linearRampToValueAtTime(volumen, t0 + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duracion);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t0); osc.stop(t0 + duracion + 0.05);
+}
+function sonidoMover() { tono(520, 0.08, 'triangle', 0.12); tono(780, 0.06, 'sine', 0.05, 0.02); }
+function sonidoCapturar() { tono(180, 0.18, 'square', 0.1); tono(120, 0.22, 'sawtooth', 0.08, 0.02); tono(90, 0.25, 'sine', 0.07, 0.05); }
+function sonidoJaque() { tono(880, 0.12, 'sine', 0.14); tono(1180, 0.14, 'sine', 0.12, 0.1); }
+function sonidoJaqueMate() { tono(660, 0.15, 'sine', 0.14); tono(550, 0.15, 'sine', 0.14, 0.15); tono(440, 0.35, 'sine', 0.16, 0.3); }
+function sonidoCoronacion() { tono(523, 0.1, 'sine', 0.13); tono(659, 0.1, 'sine', 0.13, 0.08); tono(784, 0.1, 'sine', 0.13, 0.16); tono(1046, 0.25, 'sine', 0.14, 0.24); }
+function sonidoVictoria() { tono(523, 0.12, 'sine', 0.15); tono(659, 0.12, 'sine', 0.15, 0.12); tono(784, 0.12, 'sine', 0.15, 0.24); tono(1046, 0.4, 'sine', 0.16, 0.36); }
+function sonidoDialogo() { tono(660, 0.05, 'sine', 0.08); tono(880, 0.05, 'sine', 0.06, 0.06); }
+
+document.getElementById('btnSonido').addEventListener('click', (e) => {
+  sonidoActivo = !sonidoActivo;
+  e.target.textContent = sonidoActivo ? '🔊' : '🔇';
+  if (sonidoActivo) { initAudio(); sonidoMover(); }
+});
+
+// ============================================================
+// ESTADO GLOBAL
+// ============================================================
+const estadoInicial = [
+  ['r','n','b','q','k','b','n','r'],
+  ['p','p','p','p','p','p','p','p'],
+  ['','','','','','','',''],
+  ['','','','','','','',''],
+  ['','','','','','','',''],
+  ['','','','','','','',''],
+  ['P','P','P','P','P','P','P','P'],
+  ['R','N','B','Q','K','B','N','R'],
+];
+let tablero = JSON.parse(JSON.stringify(estadoInicial));
+let turno = 'blancas';
+let seleccionada = null;
+let ultimoMovimiento = null;
+let historial = [];
+let medioMovimientos = 0;
+let derechosEnroque = { K:true, Q:true, k:true, q:true };
+let casillaAlPaso = null;
+let esperandoCoronacion = null;
+let botPensando = false;
+let botEnCola = false;
+let juegoTerminado = false;
+let modo = 'humano-blancas';
+let nivel = 2;
+
+let posicionesRepetidas = {};
+let historialJugadasBot = [];
+const TIEMPO_FINAL_MS = 540 * 1000;
+let relojFinalInicio = null;
+let relojFinalInterval = null;
+
+let jugadorBlancas = 'humano';
+let jugadorNegras  = 'Alan';
+
+let burbujaTimeout = null;
+let ultimoDialogoPorBot = {};
+let jugadasSinProgreso = 0;
+
+const simbolos = {
+  'K':'♔','Q':'♕','R':'♖','B':'♗','N':'♘','P':'♙',
+  'k':'♚','q':'♛','r':'♜','b':'♝','n':'♞','p':'♟'
+};
+const valores = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
+
+// ============================================================
+// 📐 LIBRERÍA DE MOVIMIENTOS (ACCESO EXCLUSIVO A ÉTER; ALAN Y BRUNO SOLO A SUS REPERTORIOS)
+// ============================================================
+// Coordenadas numéricas: Y = letra (col: a=0..h=7), X = número (fila: 1..8 -> idx 7..0)
+// Valores de importancia numéricos exactos:
+// rey = 1, reina = 0.9, caballo = 0.85, alfil = 0.7, torre = 0.7, peon = 0.5
+const LIBRERIA_DE_MOVIMIENTOS = {
+  importancia: {
+    k: 1.0,
+    q: 0.9,
+    n: 0.85,
+    b: 0.7,
+    r: 0.7,
+    p: 0.5
+  },
+  // Patrones vectoriales de movimiento [dY (letra), dX (num), deslizante (1=sí, 0=no)]
+  vectores: {
+    // Torre: +nY = +0X y +nX = +0Y (recto)
+    r: [
+      [ 0,  1, 1], [ 0, -1, 1], [ 1,  0, 1], [-1,  0, 1]
+    ],
+    // Alfil: +nX = +nY (diagonal)
+    b: [
+      [ 1,  1, 1], [ 1, -1, 1], [-1,  1, 1], [-1, -1, 1]
+    ],
+    // Reina: combinación recta + diagonal
+    q: [
+      [ 0,  1, 1], [ 0, -1, 1], [ 1,  0, 1], [-1,  0, 1],
+      [ 1,  1, 1], [ 1, -1, 1], [-1,  1, 1], [-1, -1, 1]
+    ],
+    // Rey: 1 paso en cualquiera de los 8 ejes
+    k: [
+      [ 0,  1, 0], [ 0, -1, 0], [ 1,  0, 0], [-1,  0, 0],
+      [ 1,  1, 0], [ 1, -1, 0], [-1,  1, 0], [-1, -1, 0]
+    ],
+    // Caballo: ±2Y, ±1X y ±1Y, ±2X (salto L)
+    n: [
+      [ 2,  1, 0], [ 2, -1, 0], [-2,  1, 0], [-2, -1, 0],
+      [ 1,  2, 0], [ 1, -2, 0], [-1,  2, 0], [-1, -2, 0]
+    ],
+    // Peón: avance +1X = +0Y; captura diagonal en +X, Y±1
+    p_avance_b: [[ 0,  1, 0]],
+    p_ataque_b: [[ 1,  1, 0], [-1,  1, 0]],
+    p_avance_n: [[ 0, -1, 0]],
+    p_ataque_n: [[ 1, -1, 0], [-1, -1, 0]]
+  },
+  // Formas de ataque e importancia táctica numérica
+  pesosVectoriales: {
+    impactoReyRival: 2.5,
+    corteEscapeRey: 1.9,
+    alineacionEjeRey: 1.45,
+    jaqueDirecto: 2.2,
+    capturaFactor: 3.3,
+    centralizacion: 0.35
+  }
+};
+
+// Repertorio restringido solo para Alan (Sistema Londres) y Bruno (Defensa Siciliana)
+// Coordenadas: [f1, c1, f2, c2]
+const REPERTORIO_ALAN_LONDRES = {
+  blancas: [
+    { n: 0, cand: [[6,3,4,3], [7,6,5,5]] },
+    { n: 2, cand: [[7,6,5,5], [7,2,5,4], [6,3,4,3]] },
+    { n: 4, cand: [[7,2,5,4], [6,4,5,4], [7,6,5,5]] },
+    { n: 6, cand: [[6,4,5,4], [7,5,6,4], [7,1,5,2]] }
+  ],
+  negras: [
+    { n: 1, cand: [[1,3,3,3], [0,6,2,5]] },
+    { n: 3, cand: [[0,6,2,5], [0,2,4,5], [1,4,2,4]] },
+    { n: 5, cand: [[0,2,4,5], [1,4,2,4], [0,6,2,5]] }
+  ]
+};
+
+const REPERTORIO_BRUNO_SICILIANA = {
+  negras: [
+    { n: 1, cand: [[1,2,3,2], [1,3,2,3], [0,1,2,2]] },
+    { n: 3, cand: [[1,3,2,3], [0,1,2,2], [1,2,3,2]] },
+    { n: 5, cand: [[0,1,2,2], [1,4,2,4], [0,6,2,5]] },
+    { n: 7, cand: [[1,4,2,4], [0,6,2,5], [1,0,2,0]] }
+  ],
+  blancas: [
+    { n: 0, cand: [[6,4,4,4], [7,6,5,5]] },
+    { n: 2, cand: [[7,6,5,5], [6,3,4,3]] },
+    { n: 4, cand: [[6,3,4,3], [7,5,4,2]] }
+  ]
+};
+
+const PERFILES_BOT = {
+  Alan: {
+    nombre: 'Alan',
+    pesos: { material: 1.0, posicional: 1.05, centro: 18, ataqueMayor: 14 }
+  },
+  Alexandra: {
+    nombre: 'Alexandra',
+    pesos: { material: 0.95, posicional: 1.05, centro: 22, ataqueMayor: 28 }
+  },
+  Bruno: {
+    nombre: 'Bruno',
+    pesos: { material: 1.05, posicional: 1.15, centro: 16, ataqueMayor: 10 }
+  }
+};
+
+const PST_PEON_BLANCO = [
+  [ 0,  0,  0,  0,  0,  0,  0,  0],
+  [50, 50, 50, 50, 50, 50, 50, 50],
+  [10, 10, 20, 30, 30, 20, 10, 10],
+  [ 5,  5, 10, 27, 27, 10,  5,  5],
+  [ 0,  0,  5, 22, 22,  5,  0,  0],
+  [ 5, -5,-10,  0,  0,-10, -5,  5],
+  [ 5, 10, 10,-20,-20, 10, 10,  5],
+  [ 0,  0,  0,  0,  0,  0,  0,  0]
+];
+const PST_CABALLO = [
+  [-50,-40,-30,-30,-30,-30,-40,-50],
+  [-40,-20,  0,  0,  0,  0,-20,-40],
+  [-30,  0, 10, 15, 15, 10,  0,-30],
+  [-30,  5, 15, 20, 20, 15,  5,-30],
+  [-30,  0, 15, 20, 20, 15,  0,-30],
+  [-30,  5, 10, 15, 15, 10,  5,-30],
+  [-40,-20,  0,  5,  5,  0,-20,-40],
+  [-50,-40,-30,-30,-30,-30,-40,-50]
+];
+const PST_ALFIL = [
+  [-20,-10,-10,-10,-10,-10,-10,-20],
+  [-10,  0,  0,  0,  0,  0,  0,-10],
+  [-10,  0,  5, 10, 10,  5,  0,-10],
+  [-10,  5,  5, 10, 10,  5,  5,-10],
+  [-10,  0, 10, 10, 10, 10,  0,-10],
+  [-10, 10, 10, 10, 10, 10, 10,-10],
+  [-10,  5,  0,  0,  0,  0,  5,-10],
+  [-20,-10,-10,-10,-10,-10,-10,-20]
+];
+const PST_TORRE = [
+  [ 0,  0,  0,  0,  0,  0,  0,  0],
+  [ 5, 10, 10, 10, 10, 10, 10,  5],
+  [-5,  0,  0,  0,  0,  0,  0, -5],
+  [-5,  0,  0,  0,  0,  0,  0, -5],
+  [-5,  0,  0,  0,  0,  0,  0, -5],
+  [-5,  0,  0,  0,  0,  0,  0, -5],
+  [-5,  0,  0,  0,  0,  0,  0, -5],
+  [ 0,  0,  0,  5,  5,  0,  0,  0]
+];
+const PST_DAMA = [
+  [-20,-10,-10, -5, -5,-10,-10,-20],
+  [-10,  0,  0,  0,  0,  0,  0,-10],
+  [-10,  0,  5,  5,  5,  5,  0,-10],
+  [ -5,  0,  5,  5,  5,  5,  0, -5],
+  [  0,  0,  5,  5,  5,  5,  0, -5],
+  [-10,  5,  5,  5,  5,  5,  0,-10],
+  [-10,  0,  5,  0,  0,  0,  0,-10],
+  [-20,-10,-10, -5, -5,-10,-10,-20]
+];
+const PST_REY_MEDIO = [
+  [-30,-40,-40,-50,-50,-40,-40,-30],
+  [-30,-40,-40,-50,-50,-40,-40,-30],
+  [-30,-40,-40,-50,-50,-40,-40,-30],
+  [-30,-40,-40,-50,-50,-40,-40,-30],
+  [-20,-30,-30,-40,-40,-30,-30,-20],
+  [-10,-20,-20,-20,-20,-20,-20,-10],
+  [ 20, 20,  0,  0,  0,  0, 20, 20],
+  [ 20, 30, 10,  0,  0, 10, 30, 20]
+];
+
+const tableroEl = document.getElementById('tablero');
+const turnoEl = document.getElementById('turno');
+const quienJuegaEl = document.getElementById('quienJuega');
+const relojFinalEl = document.getElementById('relojFinal');
+const estadoEl = document.getElementById('estado');
+const historialEl = document.getElementById('historial');
+const modalEl = document.getElementById('modalCoronacion');
+const opcionesEl = document.getElementById('opcionesCoronacion');
+const modalGanadorEl = document.getElementById('modalGanador');
+const ganadorEmojiEl = document.getElementById('ganadorEmoji');
+const ganadorTituloEl = document.getElementById('ganadorTitulo');
+const ganadorNombreEl = document.getElementById('ganadorNombre');
+const btnRevancha = document.getElementById('btnRevancha');
+const burbujaEl = document.getElementById('burbuja');
+const burbujaNombreEl = document.getElementById('burbujaNombre');
+const burbujaTextoEl = document.getElementById('burbujaTexto');
+const modoEl = document.getElementById('modo');
+const nivelEl = document.getElementById('nivel');
+
+// ============================================================
+// 💬 DIÁLOGOS
+// ============================================================
+const DIALOGOS = {
+  Alan: {
+    apertura: ["Sistema Londres. Sólido y claro.","Empiezo con Londres. Desarrollo limpio.","d4 y Af4. Estructura firme.","Sin prisa, con plan de Londres.","Primer paso del sistema Londres."],
+    captura: ["Perdón, pero esa pieza estaba mal colocada.","Una captura limpia. Nada personal.","Material es material. Gracias.","Te vi venir. Buen intento.","Eso dolerá un poco, lo sé."],
+    jaque: ["Jaque. Atento a tu rey.","Tu rey está incómodo. Lo noto.","Jaque. A ver cómo respondes.","La presión empieza a notarse, ¿no?","Cuidado con el rey, va a ser tu perdición."],
+    enroque: ["Enroco. Seguridad ante todo.","Rey a salvo. Ahora sí, a jugar.","Enroque corto. Defensa sólida.","Protejo al rey y activo la torre.","Un rey seguro es un rey feliz."],
+    coronacion: ["¡Corono! La dama entra al tablero.","Peón a dama. Esto se pone interesante.","Coronación. El final se acerca.","Mi peón llegó. Ahora tengo ventaja.","¡Dama nueva! A ver cómo manejas esto."],
+    defensa: ["Defiendo con calma. No tengo prisa.","Esa amenaza no me asusta.","Buen intento, pero cubierto.","Defensa sólida. Sigo en pie.","No vas a pasar por ahí."],
+    ataque: ["Ahora ataco yo. A ver qué haces.","La iniciativa cambia de manos.","Presión en tu flanco. Disfrútala.","Ataco con precisión. Sin errores.","Esto se pone emocionante."],
+    general: ["Interesante posición. Analicemos.","Cada movimiento cuenta. El mío también.","El ajedrez es paciencia y cálculo.","Voy a pensar un poco. Un momento.","Buen movimiento. No lo esperaba.","La partida está equilibrada. Por ahora.","El centro es la clave. Siempre.","Desarrollo, desarrollo, desarrollo.","Tu última jugada fue sólida. Reconozco.","Vamos a ver quién comete el primer error."],
+    victoria: ["Jaque mate. Buena partida, de verdad.","Gané. Pero fue una partida digna.","El ajedrez es así. Hoy fue mi día.","Buena partida. La próxima puede ser tuya."],
+    resistencia: ["No pienso rendirme. Todavía tengo recursos.","Voy a luchar hasta el final. Cada casilla cuenta.","Mientras tenga rey, hay esperanza.","No me vas a acorralar tan fácil.","Voy a buscar la manera de salir de aquí."],
+    burla: ["¿Ya te rendiste? Qué lástima...","El mate estaba cantado desde hace 10 jugadas.","Te dije que no podías escapar.","Un final de manual. Deberías estudiar más.","¿Ves? El rey solo no gana partidas.","Acorralado como un pez en una pecera."]
+  },
+  Alexandra: {
+    apertura: ["¡A jugar! Vamos a darlo todo.","Empiezo con energía. ¡Atenta!","Primer movimiento. Que empiece la fiesta.","Me encanta el ajedrez agresivo. ¡Vamos!","Voy a por todas desde el principio."],
+    captura: ["¡Te comí esa pieza! ¿Qué vas a hacer?","¡Captura! Eso te dolió, ¿verdad?","Material. Gracias. Siguiente.","¡Boom! Una menos.","Me encanta capturar. Es mi debilidad."],
+    jaque: ["¡Jaque! ¡Mueve ese rey!","Tu rey está en problemas. ¡Me encanta!","¡Jaque! A ver cómo sales de esta.","¡Ataque al rey! ¡Vamos!","Tu rey está sudando. ¡Lo veo!"],
+    enroque: ["Enroco, pero no por miedo. Por estrategia.","Rey a salvo, pero sigo atacando.","Enroque. Ahora sí, a por todas.","Protejo al rey y sigo con el ataque.","Enroco y preparo la ofensiva."],
+    coronacion: ["¡DAMA! ¡Esto se acabó!","¡Coronación! ¡A por el rey!","¡Nueva dama! ¿Puedes con esto?","¡Peón a dama! ¡Vamos por el mate!","¡Corono! Ahora sí que ataco en serio."],
+    defensa: ["¿Defender? Bueno, un poco. Pero ataco igual.","Esa amenaza no me asusta. Sigo atacando.","Defensa activa. Todo bajo control.","No voy a retroceder. ¡Sigo!","Defiendo, pero no pierdo la iniciativa."],
+    ataque: ["¡A por todas! ¡Ataque total!","¡Esto es lo que me gusta! ¡A por el rey!","¡La ofensiva empieza ahora!","¡Presión! ¡Presión! ¡Presión!","¡Te tengo! ¡No puedes escapar!"],
+    general: ["¡Vamos, vamos! ¡No hay tiempo que perder!","¡Me encanta esta posición! ¡Voy ganando!","¡Ataque, ataque, ataque! ¡Siempre!","¡Voy a por todas! ¡Sin miedo!","¡Cada movimiento cuenta! ¡Vamos!","¡Me encanta el ajedrez agresivo!","¡Esto está emocionante! ¡Sigue!","¡Vamos a ver quién aguanta más!","¡La presión es mi especialidad!","¡Sigue así y te vas a arrepentir!"],
+    victoria: ["¡JAQUE MATE! ¡Gané! ¡Qué partida!","¡Victoria! ¡Soy la mejor! ¡Vamos!","¡Gané! ¡Pero qué bien jugué!","¡Jaque mate! ¡Esto es lo mío!"],
+    resistencia: ["¡No me voy a rendir! ¡Ni lo sueñes!","¡Todavía tengo garras! ¡Vamos!","¡Voy a luchar hasta el último aliento!","¡No me acorralas tan fácil! ¡Sigo!","¡Cada casilla que me quitas, más me aferro!"],
+    burla: ["¡Te dije que no podías escapar! ¡Ja!","¡Mate forzado! ¿En serio pensaste que ganarías?","¡Acorralado! ¡Como un ratón!","¡Esto fue demasiado fácil! ¡Vamos!","¡El rey solo no gana partidas, cariño!","¡A estudiar finales! ¡Ja!"]
+  },
+  Bruno: {
+    apertura: ["Defensa Siciliana. Sólida como una roca.","c5. La Siciliana. Mi favorita.","Empiezo con la Siciliana. A ver qué haces.","Defensa Siciliana. Vamos a jugar largo.","La Siciliana no perdona errores."],
+    captura: ["Material. Con calma pero con firmeza.","Una captura sólida. Nada de riesgos.","Te quité esa pieza. Seguimos.","La defensa también ataca. Recuérdalo.","Una pieza menos para ti. Bien."],
+    jaque: ["Jaque. Tu rey no está seguro.","Jaque. A ver cómo defiendes.","La presión llega. Paciencia.","Jaque. Cada vez más cerca.","Cuidado con el rey. Te lo avisé."],
+    enroque: ["Enroco. Seguridad y solidez.","Enroque corto. Mi rey está a salvo.","Enroco. La defensa empieza por el rey.","Enroque. Ahora a construir.","Rey protegido. Vamos a jugar largo."],
+    coronacion: ["Coronación. La paciencia da frutos.","Peón a dama. Ahora sí, a ganar.","Corono. Esto se decidió hace rato.","Nueva dama. La defensa se vuelve ataque.","Coronación. La solidez gana partidas."],
+    defensa: ["Defensa sólida. No pasas.","Cubro todo. Paciencia.","Defensa impenetrable. Así me gusta.","No vas a encontrar huecos.","Defensa firme. Sigo esperando."],
+    ataque: ["A veces la defensa también ataca.","Contraataque. Sólido y preciso.","Ahora ataco. Con cuidado, pero ataco.","La solidez también gana partidas.","Ataque controlado. Sin riesgos."],
+    general: ["Paciencia. La partida es larga.","Defensa sólida. Sin errores.","Cada movimiento, con calma.","La solidez gana partidas.","No hay prisa. Vamos a jugar bien.","Construyo, construyo, construyo.","El final es mi terreno. Paciencia.","Cada pieza en su sitio.","Defensa firme. Sigo esperando.","La partida se decide al final."],
+    victoria: ["Jaque mate. La solidez ganó.","Victoria. Como estaba planeado.","Gané. La paciencia da frutos.","Jaque mate. Buena partida."],
+    resistencia: ["Resistiré. Es lo que hago mejor.","Paciencia. Todavía hay opciones.","No me voy a rendir. Ni hablar.","Voy a defenderme con uñas y dientes.","Mientras haya rey, hay partida."],
+    burla: ["El mate estaba calculado. Paciencia.","¿Ves? La solidez también gana.","Te acorralé sin prisa. Como siempre.","Un final de manual. La defensa gana.","No hay escapatoria. Lo sabías.","El rey solo no puede. Matemáticas."]
+  },
+  Éter: {
+    apertura: ["Vectores cargados. Coordenadas directas al mate.","Librería de movimientos activa. Acceso exclusivo.","Desde el mate hacia tu posición actual.","Cada vector apunta a reducir tus escapes.","Sin rodeos: geometría directa al rey."],
+    captura: ["Vector despejado. Pieza eliminada.","Menos masa defensiva en tus coordenadas.","La trayectoria hacia tu rey queda libre.","Captura numérica óptima.","Se reduce tu perímetro."],
+    jaque: ["Jaque. Reducción de vectores de escape.","Tu rey entra en intersección forzada.","Jaque directo. Cierre en curso.","Coordenadas bloqueadas.","Un paso más al mate."],
+    enroque: ["Torre alineada en eje vertical.","Vector de torre activado.","Coordinación lista.","Piezas en línea.","Eje de ataque preparado."],
+    coronacion: ["Promoción 0.9 en tablero. Cierre inmediato.","Dama en coordenada final.","Vectores completos para el mate.","Convergencia terminada.","Remate en línea."],
+    defensa: ["Vector rival interceptado.","Línea cerrada sin perder iniciativa.","Tu trayectoria quedó anulada.","Bloqueo directo.","Sigo apuntando a tu rey."],
+    ataque: ["Convergencia de vectores sobre tu rey.","Todos los ejes apuntan a tu coordenada.","Corte de casillas adyacentes.","Presión vectorial máxima.","Encierro geométrico."],
+    general: ["Analizo desde el mate hacia la coordenada actual.","Solo vectores, coordenadas e importancia numérica.","Cada pieza proyecta líneas de corte sobre tu rey.","Calculando rutas mínimas al mate.","Tu rey tiene cada vez menos salidas.","Geometría pura en 64 coordenadas.","Convergencia activa.","Intersección de vectores lista.","Sin desperdicio de movimientos.","Todo apunta al mismo vértice: tu rey."],
+    victoria: ["Jaque mate. Convergencia exacta.","Cierre completado.","Sin coordenadas de escape. Jaque mate.","Matemática pura."],
+    resistencia: ["Proyectando contragolpe directo a tu rey.","Aún queda un vector de ataque.","Buscando intersección de mate.","Redirigiendo ejes.","No hay retirada pasiva."],
+    burla: ["Tus coordenadas estaban cerradas desde antes.","Cierre vectorial sin escapatoria.","El mate ya estaba conectado.","Geometría inevitable.","Cero grados de libertad.","Secuencia exacta."]
+  }
+};
+
+function mostrarDialogo(personaje, categoria) {
+  if (!personaje || personaje === 'humano') return;
+  const set = DIALOGOS[personaje];
+  if (!set || !set[categoria] || set[categoria].length === 0) return;
+
+  let opciones = set[categoria];
+  let texto;
+  if (opciones.length === 1) {
+    texto = opciones[0];
+  } else {
+    const ultimo = ultimoDialogoPorBot[personaje + ':' + categoria];
+    let intentos = 0;
+    do {
+      texto = opciones[Math.floor(Math.random() * opciones.length)];
+      intentos++;
+    } while (texto === ultimo && intentos < 5);
+  }
+  ultimoDialogoPorBot[personaje + ':' + categoria] = texto;
+
+  burbujaNombreEl.textContent = personaje;
+  burbujaTextoEl.textContent = texto;
+  burbujaEl.classList.add('activa');
+  sonidoDialogo();
+
+  if (burbujaTimeout) clearTimeout(burbujaTimeout);
+  burbujaTimeout = setTimeout(() => {
+    burbujaEl.classList.remove('activa');
+  }, 2600);
+}
+
+// ============================================================
+// UTILIDADES RÁPIDAS
+// ============================================================
+const esBlanca = p => p && p === p.toUpperCase();
+const esNegra = p => p && p === p.toLowerCase();
+const dentro = (f, c) => f >= 0 && f < 8 && c >= 0 && c < 8;
+const esDelTurno = p => p && (turno === 'blancas' ? esBlanca(p) : esNegra(p));
+const clonarTablero = t => t.map(f => f.slice());
+
+function encontrarRey(blanca, tab = tablero) {
+  const objetivo = blanca ? 'K' : 'k';
+  for (let f = 0; f < 8; f++) {
+    const fila = tab[f];
+    for (let c = 0; c < 8; c++) {
+      if (fila[c] === objetivo) return { fila: f, col: c };
+    }
+  }
+  return null;
+}
+
+function analizarMaterial(tab) {
+  const piezas = { blancas: [], negras: [] };
+  for (let f = 0; f < 8; f++) for (let c = 0; c < 8; c++) {
+    const p = tab[f][c];
+    if (!p) continue;
+    const blanca = esBlanca(p);
+    piezas[blanca ? 'blancas' : 'negras'].push({ tipo: p.toLowerCase(), fila: f, col: c });
+  }
+  return piezas;
+}
+
+// ============================================================
+// GENERACIÓN DE MOVIMIENTOS Y DETECCIÓN DE ATAQUE RÁPIDA (O(1) RAYCAST)
+// ============================================================
+function movimientosPseudo(f, c, tab = tablero, derechos = derechosEnroque, alPaso = casillaAlPaso) {
+  const pieza = tab[f][c];
+  if (!pieza) return [];
+  const tipo = pieza.toLowerCase();
+  const blanca = esBlanca(pieza);
+  const movs = [];
+  const agregarSi = (nf, nc) => {
+    if (!dentro(nf, nc)) return false;
+    const destino = tab[nf][nc];
+    if (!destino) { movs.push({ fila: nf, col: nc }); return true; }
+    if (esBlanca(destino) !== blanca) movs.push({ fila: nf, col: nc });
+    return false;
+  };
+
+  if (tipo === 'p') {
+    const dir = blanca ? -1 : 1;
+    const inicio = blanca ? 6 : 1;
+    if (dentro(f + dir, c) && !tab[f + dir][c]) {
+      movs.push({ fila: f + dir, col: c });
+      if (f === inicio && !tab[f + 2 * dir][c]) movs.push({ fila: f + 2 * dir, col: c });
+    }
+    for (const dc of [-1, 1]) {
+      const nf = f + dir, nc = c + dc;
+      if (!dentro(nf, nc)) continue;
+      const destino = tab[nf][nc];
+      if (destino) {
+        if (esBlanca(destino) !== blanca) movs.push({ fila: nf, col: nc });
+      } else if (alPaso && alPaso.fila === nf && alPaso.col === nc) {
+        movs.push({ fila: nf, col: nc, alPaso: true });
+      }
+    }
+    return movs;
+  }
+
+  if (tipo === 'n') {
+    for (const [df, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+      const nf = f + df, nc = c + dc;
+      if (!dentro(nf, nc)) continue;
+      const destino = tab[nf][nc];
+      if (!destino || esBlanca(destino) !== blanca) movs.push({ fila: nf, col: nc });
+    }
+    return movs;
+  }
+
+  if (tipo === 'r' || tipo === 'q') {
+    for (const [df, dc] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      let nf = f + df, nc = c + dc;
+      while (agregarSi(nf, nc)) { nf += df; nc += dc; }
+    }
+  }
+  if (tipo === 'b' || tipo === 'q') {
+    for (const [df, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      let nf = f + df, nc = c + dc;
+      while (agregarSi(nf, nc)) { nf += df; nc += dc; }
+    }
+  }
+  if (tipo === 'k') {
+    for (const [df, dc] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      const nf = f + df, nc = c + dc;
+      if (!dentro(nf, nc)) continue;
+      const destino = tab[nf][nc];
+      if (!destino || esBlanca(destino) !== blanca) movs.push({ fila: nf, col: nc });
+    }
+    if (blanca && f === 7 && c === 4) {
+      if (derechos.K && !tab[7][5] && !tab[7][6] && tab[7][7] === 'R' &&
+          !casillaAtacada(7,4,false,tab) && !casillaAtacada(7,5,false,tab) && !casillaAtacada(7,6,false,tab))
+        movs.push({ fila: 7, col: 6, enroque: 'corto' });
+      if (derechos.Q && !tab[7][1] && !tab[7][2] && !tab[7][3] && tab[7][0] === 'R' &&
+          !casillaAtacada(7,4,false,tab) && !casillaAtacada(7,3,false,tab) && !casillaAtacada(7,2,false,tab))
+        movs.push({ fila: 7, col: 2, enroque: 'largo' });
+    }
+    if (!blanca && f === 0 && c === 4) {
+      if (derechos.k && !tab[0][5] && !tab[0][6] && tab[0][7] === 'r' &&
+          !casillaAtacada(0,4,true,tab) && !casillaAtacada(0,5,true,tab) && !casillaAtacada(0,6,true,tab))
+        movs.push({ fila: 0, col: 6, enroque: 'corto' });
+      if (derechos.q && !tab[0][1] && !tab[0][2] && !tab[0][3] && tab[0][0] === 'r' &&
+          !casillaAtacada(0,4,true,tab) && !casillaAtacada(0,3,true,tab) && !casillaAtacada(0,2,true,tab))
+        movs.push({ fila: 0, col: 2, enroque: 'largo' });
+    }
+  }
+  return movs;
+}
+
+function casillaAtacada(f, c, porBlancas, tab = tablero) {
+  const filaPeon = porBlancas ? f + 1 : f - 1;
+  const peonObj = porBlancas ? 'P' : 'p';
+  if (dentro(filaPeon, c - 1) && tab[filaPeon][c - 1] === peonObj) return true;
+  if (dentro(filaPeon, c + 1) && tab[filaPeon][c + 1] === peonObj) return true;
+
+  const cabObj = porBlancas ? 'N' : 'n';
+  for (const [df, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+    const nf = f + df, nc = c + dc;
+    if (dentro(nf, nc) && tab[nf][nc] === cabObj) return true;
+  }
+
+  const reyObj = porBlancas ? 'K' : 'k';
+  for (const [df, dc] of [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]]) {
+    const nf = f + df, nc = c + dc;
+    if (dentro(nf, nc) && tab[nf][nc] === reyObj) return true;
+  }
+
+  const torreObj = porBlancas ? 'R' : 'r';
+  const damaObj = porBlancas ? 'Q' : 'q';
+  for (const [df, dc] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+    let nf = f + df, nc = c + dc;
+    while (dentro(nf, nc)) {
+      const p = tab[nf][nc];
+      if (p) {
+        if (p === torreObj || p === damaObj) return true;
+        break;
+      }
+      nf += df; nc += dc;
+    }
+  }
+
+  const alfilObj = porBlancas ? 'B' : 'b';
+  for (const [df, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) {
+    let nf = f + df, nc = c + dc;
+    while (dentro(nf, nc)) {
+      const p = tab[nf][nc];
+      if (p) {
+        if (p === alfilObj || p === damaObj) return true;
+        break;
+      }
+      nf += df; nc += dc;
+    }
+  }
+
+  return false;
+}
+
+function enJaque(blanca, tab = tablero) {
+  const rey = encontrarRey(blanca, tab);
+  if (!rey) return false;
+  return casillaAtacada(rey.fila, rey.col, !blanca, tab);
+}
+
+function movimientosLegales(f, c, tab = tablero, derechos = derechosEnroque, alPaso = casillaAlPaso) {
+  const pieza = tab[f][c];
+  if (!pieza) return [];
+  const blanca = esBlanca(pieza);
+  const pseudo = movimientosPseudo(f, c, tab, derechos, alPaso);
+  return pseudo.filter(mov => {
+    const copia = clonarTablero(tab);
+    const dr = { ...derechos };
+    aplicarMovimiento(copia, f, c, mov.fila, mov.col, mov, dr);
+    const rey = encontrarRey(blanca, copia);
+    return rey && !casillaAtacada(rey.fila, rey.col, !blanca, copia);
+  });
+}
+
+function aplicarMovimiento(tab, f1, c1, f2, c2, mov = {}, dr = null) {
+  const pieza = tab[f1][c1];
+  if (!pieza) return;
+  if (mov.alPaso) {
+    const dir = esBlanca(pieza) ? 1 : -1;
+    tab[f2 + dir][c2] = '';
+  }
+  if (mov.enroque === 'corto') {
+    tab[f1][5] = tab[f1][7];
+    tab[f1][7] = '';
+  } else if (mov.enroque === 'largo') {
+    tab[f1][3] = tab[f1][0];
+    tab[f1][0] = '';
+  }
+  let piezaFinal = pieza;
+  if (pieza.toLowerCase() === 'p' && (f2 === 0 || f2 === 7)) {
+    const promo = mov.coronacion || (esBlanca(pieza) ? 'Q' : 'q');
+    piezaFinal = esBlanca(pieza) ? promo.toUpperCase() : promo.toLowerCase();
+  }
+  tab[f2][c2] = piezaFinal;
+  tab[f1][c1] = '';
+}
+
+function todosLosMovimientos(color, tab = tablero, derechos = derechosEnroque, alPaso = casillaAlPaso) {
+  const blanca = color === 'blancas';
+  const lista = [];
+  for (let f = 0; f < 8; f++) for (let c = 0; c < 8; c++) {
+    const p = tab[f][c];
+    if (!p || esBlanca(p) !== blanca) continue;
+    const legales = movimientosLegales(f, c, tab, derechos, alPaso);
+    for (const m of legales) {
+      if (p.toLowerCase() === 'p' && (m.fila === 0 || m.fila === 7)) {
+        lista.push({ f1: f, c1: c, f2: m.fila, c2: m.col, mov: { ...m, coronacion: 'q' } });
+      } else {
+        lista.push({ f1: f, c1: c, f2: m.fila, c2: m.col, mov: m });
+      }
+    }
+  }
+  return lista;
+}
+
+function simular(tab, f1, c1, f2, c2, mov, derechos, alPaso) {
+  const copia = clonarTablero(tab);
+  const dr = { ...derechos };
+  let nuevoAlPaso = null;
+  const pieza = copia[f1][c1];
+  if (pieza && pieza.toLowerCase() === 'p' && Math.abs(f2 - f1) === 2) {
+    nuevoAlPaso = { fila: (f1 + f2) / 2, col: c1 };
+  }
+  const t = pieza ? pieza.toLowerCase() : '';
+  if (t === 'k') {
+    if (esBlanca(pieza)) { dr.K = false; dr.Q = false; }
+    else { dr.k = false; dr.q = false; }
+  }
+  if (t === 'r') {
+    if (f1 === 7 && c1 === 0) dr.Q = false;
+    if (f1 === 7 && c1 === 7) dr.K = false;
+    if (f1 === 0 && c1 === 0) dr.q = false;
+    if (f1 === 0 && c1 === 7) dr.k = false;
+  }
+  if (f2 === 7 && c2 === 0) dr.Q = false;
+  if (f2 === 7 && c2 === 7) dr.K = false;
+  if (f2 === 0 && c2 === 0) dr.q = false;
+  if (f2 === 0 && c2 === 7) dr.k = false;
+
+  const movFinal = { ...mov };
+  if (!copia[f2][c2] && t === 'p' && c1 !== c2 && alPaso && alPaso.fila === f2 && alPaso.col === c2) {
+    movFinal.alPaso = true;
+  }
+  aplicarMovimiento(copia, f1, c1, f2, c2, movFinal, dr);
+  return { tab: copia, dr, alPaso: nuevoAlPaso, mov: movFinal };
+}
+
+function claveTableroDe(tab, dr, ap, colorTurno) {
+  let s = '';
+  for (let f = 0; f < 8; f++) for (let c = 0; c < 8; c++) s += (tab[f][c] || '.');
+  s += '|' + colorTurno;
+  s += '|' + (dr.K ? '1' : '0') + (dr.Q ? '1' : '0') + (dr.k ? '1' : '0') + (dr.q ? '1' : '0');
+  s += '|' + (ap ? `${ap.fila},${ap.col}` : '-');
+  return s;
+}
+
+// ============================================================
+// 🧮 ACCESO EXCLUSIVO A LA LIBRERÍA COMPLETA PARA ÉTER
+// ============================================================
+function evaluarVectorialMate(tab, blancaAtacante) {
+  const imp = LIBRERIA_DE_MOVIMIENTOS.importancia;
+  const vecs = LIBRERIA_DE_MOVIMIENTOS.vectores;
+  const w = LIBRERIA_DE_MOVIMIENTOS.pesosVectoriales;
+
+  let reyRivalF = -1, reyRivalC = -1;
+  let reyPropioF = -1, reyPropioC = -1;
+  let masaPropia = 0, masaRival = 0;
+
+  for (let f = 0; f < 8; f++) {
+    const fila = tab[f];
+    for (let c = 0; c < 8; c++) {
+      const p = fila[c];
+      if (!p) continue;
+      const esB = esBlanca(p);
+      const t = p.toLowerCase();
+      const valImp = imp[t] || 0;
+      if (esB === blancaAtacante) {
+        masaPropia += valImp;
+        if (t === 'k') { reyPropioF = f; reyPropioC = c; }
+      } else {
+        masaRival += valImp;
+        if (t === 'k') { reyRivalF = f; reyRivalC = c; }
+      }
+    }
+  }
+
+  if (reyRivalF === -1) return 1000;
+  if (reyPropioF === -1) return -1000;
+
+  const reyRivalY = reyRivalC;
+  const reyRivalX = 7 - reyRivalF;
+
+  let proyeccionAlRey = 0;
+  let alineacionEjes = 0;
+  let centralizacion = 0;
+
+  for (let f = 0; f < 8; f++) {
+    const fila = tab[f];
+    for (let c = 0; c < 8; c++) {
+      const p = fila[c];
+      if (!p || esBlanca(p) !== blancaAtacante) continue;
+      const t = p.toLowerCase();
+      const valImp = imp[t];
+      const y = c;
+      const x = 7 - f;
+
+      const dY = reyRivalY - y;
+      const dX = reyRivalX - x;
+      const distCheb = Math.max(Math.abs(dY), Math.abs(dX));
+
+      if (t !== 'k') {
+        proyeccionAlRey += valImp * (8 - distCheb) * 0.2;
+        centralizacion += (3.5 - Math.abs(3.5 - y) + 3.5 - Math.abs(3.5 - x)) * 0.03 * valImp;
+      }
+
+      if ((t === 'r' || t === 'q') && (dY === 0 || dX === 0)) {
+        alineacionEjes += valImp * w.alineacionEjeRey;
+      }
+      if ((t === 'b' || t === 'q') && Math.abs(dY) === Math.abs(dX)) {
+        alineacionEjes += valImp * w.alineacionEjeRey;
+      }
+      if (t === 'n' && ((Math.abs(dY) === 2 && Math.abs(dX) === 1) || (Math.abs(dY) === 1 && Math.abs(dX) === 2))) {
+        alineacionEjes += valImp * w.impactoReyRival;
+      }
+
+      const listaVec = t === 'p'
+        ? (blancaAtacante ? vecs.p_ataque_b : vecs.p_ataque_n)
+        : vecs[t];
+
+      for (let i = 0; i < listaVec.length; i++) {
+        const [vy, vx, deslizante] = listaVec[i];
+        let ny = y + vy;
+        let nx = x + vx;
+        let pasos = 0;
+        while (ny >= 0 && ny < 8 && nx >= 0 && nx < 8) {
+          const nf = 7 - nx;
+          const nc = ny;
+          if (Math.abs(nf - reyRivalF) <= 1 && Math.abs(nc - reyRivalC) <= 1) {
+            proyeccionAlRey += valImp * 0.45;
+          }
+          if (!deslizante || tab[nf][nc] !== '') break;
+          ny += vy;
+          nx += vx;
+          if (++pasos > 7) break;
+        }
+      }
+    }
+  }
+
+  let casillasCerradas = 0;
+  for (let df = -1; df <= 1; df++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (df === 0 && dc === 0) continue;
+      const nf = reyRivalF + df;
+      const nc = reyRivalC + dc;
+      if (!dentro(nf, nc)) {
+        casillasCerradas += 1.25;
+        continue;
+      }
+      const occ = tab[nf][nc];
+      if (occ && esBlanca(occ) === !blancaAtacante) {
+        casillasCerradas += 0.85;
+      } else if (casillaAtacada(nf, nc, blancaAtacante, tab)) {
+        casillasCerradas += 1.6;
+      }
+    }
+  }
+
+  const bordeX = Math.min(reyRivalX, 7 - reyRivalX);
+  const bordeY = Math.min(reyRivalY, 7 - reyRivalY);
+  const empujeBorde = (3 - Math.min(bordeX, bordeY)) * 0.7;
+
+  const jaqueRival = casillaAtacada(reyRivalF, reyRivalC, blancaAtacante, tab) ? w.jaqueDirecto : 0;
+  const jaquePropio = casillaAtacada(reyPropioF, reyPropioC, !blancaAtacante, tab) ? w.jaqueDirecto * 1.4 : 0;
+
+  return (
+    (masaPropia - masaRival) * 15.0 +
+    casillasCerradas * w.corteEscapeRey +
+    proyeccionAlRey +
+    alineacionEjes +
+    empujeBorde +
+    centralizacion +
+    jaqueRival -
+    jaquePropio
+  );
+}
+
+function buscarMateRapido(tab, colorTurno, dr, ap, plies, colorAtacante, tiempoLimite) {
+  if (performance.now() > tiempoLimite) return null;
+  const movs = todosLosMovimientos(colorTurno, tab, dr, ap);
+  const blancaTurno = colorTurno === 'blancas';
+
+  if (movs.length === 0) {
+    if (enJaque(blancaTurno, tab)) {
+      return colorTurno !== colorAtacante ? (10000 + plies * 500) : -10000;
+    }
+    return 0;
+  }
+  if (plies <= 0) return null;
+
+  if (colorTurno === colorAtacante) {
+    for (let i = 0; i < movs.length; i++) {
+      const m = movs[i];
+      const sim = simular(tab, m.f1, m.c1, m.f2, m.c2, m.mov, dr, ap);
+      if (plies > 2 && !enJaque(!blancaTurno, sim.tab)) continue;
+      const res = buscarMateRapido(
+        sim.tab,
+        blancaTurno ? 'negras' : 'blancas',
+        sim.dr,
+        sim.alPaso,
+        plies - 1,
+        colorAtacante,
+        tiempoLimite
+      );
+      if (res !== null && res > 5000) return res;
+    }
+    return null;
+  } else {
+    let peor = Infinity;
+    for (let i = 0; i < movs.length; i++) {
+      const m = movs[i];
+      const sim = simular(tab, m.f1, m.c1, m.f2, m.c2, m.mov, dr, ap);
+      const res = buscarMateRapido(
+        sim.tab,
+        blancaTurno ? 'negras' : 'blancas',
+        sim.dr,
+        sim.alPaso,
+        plies - 1,
+        colorAtacante,
+        tiempoLimite
+      );
+      if (res === null || res <= 5000) return null;
+      if (res < peor) peor = res;
+    }
+    return peor;
+  }
+}
+
+// ============================================================
+// REPERTORIOS RESTRINGIDOS PARA ALAN (LONDRES) Y BRUNO (SICILIANA)
+// ============================================================
+function consultarRepertorioRestringido(nombreBot, color, movsLegales) {
+  const fuente = nombreBot === 'Alan'
+    ? REPERTORIO_ALAN_LONDRES
+    : (nombreBot === 'Bruno' ? REPERTORIO_BRUNO_SICILIANA : null);
+  if (!fuente) return null;
+
+  const lista = fuente[color] || [];
+  const paso = historial.length;
+  for (const entrada of lista) {
+    if (entrada.n !== paso) continue;
+    for (const [f1, c1, f2, c2] of entrada.cand) {
+      const m = movsLegales.find(x => x.f1 === f1 && x.c1 === c1 && x.f2 === f2 && x.c2 === c2);
+      if (m && penalizacionAntibucles(m, tablero, color, derechosEnroque, casillaAlPaso, 0.2) === 0) {
+        return m;
+      }
+    }
+  }
+  return null;
+}
+
+// ============================================================
+// EVALUACIÓN CLÁSICA PARA ALAN, ALEXANDRA Y BRUNO (SIN LIBRERÍA DE ÉTER)
+// ============================================================
+function pstValor(tipo, f, c, blanca) {
+  const ff = blanca ? f : 7 - f;
+  if (tipo === 'p') return PST_PEON_BLANCO[ff][c];
+  if (tipo === 'n') return PST_CABALLO[ff][c];
+  if (tipo === 'b') return PST_ALFIL[ff][c];
+  if (tipo === 'r') return PST_TORRE[ff][c];
+  if (tipo === 'q') return PST_DAMA[ff][c];
+  if (tipo === 'k') return PST_REY_MEDIO[ff][c];
+  return 0;
+}
+
+function evaluarEstadoClasico(tab, color, perfil) {
+  const blanca = color === 'blancas';
+  let matPropio = 0, matRival = 0;
+  let posPropio = 0, posRival = 0;
+  let centroPropio = 0, centroRival = 0;
+
+  for (let f = 0; f < 8; f++) for (let c = 0; c < 8; c++) {
+    const p = tab[f][c];
+    if (!p) continue;
+    const pBlanca = esBlanca(p);
+    const t = p.toLowerCase();
+    const val = valores[t] || 0;
+    const pst = pstValor(t, f, c, pBlanca);
+    const enCentro = (f >= 2 && f <= 5 && c >= 2 && c <= 5) ? 1 : 0;
+
+    if (pBlanca === blanca) {
+      matPropio += val;
+      posPropio += pst;
+      centroPropio += enCentro;
+    } else {
+      matRival += val;
+      posRival += pst;
+      centroRival += enCentro;
+    }
+  }
+
+  const pesos = perfil.pesos;
+  return (
+    (matPropio - matRival) * pesos.material +
+    (posPropio - posRival) * pesos.posicional +
+    (centroPropio - centroRival) * pesos.centro
+  );
+}
+
+// ============================================================
+// 🔄 ANTIBUCLES UNIVERSAL
+// ============================================================
+function penalizacionAntibucles(m, tab, color, dr, ap, escala = 1) {
+  const simulado = simular(tab, m.f1, m.c1, m.f2, m.c2, m.mov, dr, ap);
+  const clave = claveTableroDe(simulado.tab, simulado.dr, simulado.alPaso, color === 'blancas' ? 'negras' : 'blancas');
+  let pen = 0;
+
+  const rep = posicionesRepetidas[clave] || 0;
+  if (rep >= 2) pen += 1200 * escala;
+  else if (rep === 1) pen += 320 * escala;
+
+  const ult = historialJugadasBot[historialJugadasBot.length - 1];
+  if (ult && ult.color === color && ult.f1 === m.f2 && ult.c1 === m.c2 && ult.f2 === m.f1 && ult.c2 === m.c1) {
+    pen += 260 * escala;
+  }
+
+  let recientesMismo = 0;
+  for (let i = Math.max(0, historialJugadasBot.length - 8); i < historialJugadasBot.length; i++) {
+    const h = historialJugadasBot[i];
+    if (h.color === color && h.f1 === m.f1 && h.c1 === m.c1 && h.f2 === m.f2 && h.c2 === m.c2) {
+      recientesMismo++;
+    }
+  }
+  pen += recientesMismo * 110 * escala;
+
+  if (jugadasSinProgreso >= 6) {
+    const esCaptura = !!tab[m.f2][m.c2] || !!(m.mov && m.mov.alPaso);
+    const esPeon = (tab[m.f1][m.c1] || '').toLowerCase() === 'p';
+    if (!esCaptura && !esPeon) {
+      pen += (jugadasSinProgreso - 5) * 24 * escala;
+    }
+  }
+
+  return pen;
+}
+
+// ============================================================
+// MOTOR ALFA-BETA CON PRESUPUESTO DE TIEMPO (CERO LAG)
+// ============================================================
+function ordenarMovimientos(movs, tab, colorAtacante, usarLibreria) {
+  const pesoPieza = t => usarLibreria
+    ? (LIBRERIA_DE_MOVIMIENTOS.importancia[t] || 0) * 10
+    : ((valores[t] || 0) / 100);
+  const reyRival = encontrarRey(colorAtacante !== 'blancas', tab);
+  return movs.slice().sort((a, b) => {
+    const capA = tab[a.f2][a.c2] ? pesoPieza(tab[a.f2][a.c2].toLowerCase()) : 0;
+    const capB = tab[b.f2][b.c2] ? pesoPieza(tab[b.f2][b.c2].toLowerCase()) : 0;
+    const distA = reyRival ? (8 - Math.max(Math.abs(a.f2 - reyRival.fila), Math.abs(a.c2 - reyRival.col))) : 0;
+    const distB = reyRival ? (8 - Math.max(Math.abs(b.f2 - reyRival.fila), Math.abs(b.c2 - reyRival.col))) : 0;
+    return (capB + distB) - (capA + distA);
+  });
+}
+
+function alfaBeta(tab, profundidad, alfa, beta, maximizando, colorRaiz, nombreBot, dr, ap, stats) {
+  stats.nodos++;
+  const esEter = nombreBot === 'Éter';
+  const evaluarHoja = () => {
+    if (esEter) return evaluarVectorialMate(tab, colorRaiz === 'blancas');
+    return evaluarEstadoClasico(tab, colorRaiz, PERFILES_BOT[nombreBot] || PERFILES_BOT.Alan);
+  };
+
+  if (stats.nodos > stats.maxNodos || performance.now() > stats.tiempoLimite) {
+    return evaluarHoja();
+  }
+
+  const turnoActual = maximizando ? colorRaiz : (colorRaiz === 'blancas' ? 'negras' : 'blancas');
+  const movs = todosLosMovimientos(turnoActual, tab, dr, ap);
+
+  if (movs.length === 0) {
+    if (enJaque(turnoActual === 'blancas', tab)) {
+      return maximizando ? (-10000 - profundidad * 200) : (10000 + profundidad * 200);
+    }
+    return 0;
+  }
+
+  if (profundidad <= 0) return evaluarHoja();
+
+  const ordenados = ordenarMovimientos(movs, tab, colorRaiz, esEter);
+
+  if (maximizando) {
+    let mejor = -Infinity;
+    for (let i = 0; i < ordenados.length; i++) {
+      const m = ordenados[i];
+      const sim = simular(tab, m.f1, m.c1, m.f2, m.c2, m.mov, dr, ap);
+      const val = alfaBeta(sim.tab, profundidad - 1, alfa, beta, false, colorRaiz, nombreBot, sim.dr, sim.alPaso, stats);
+      if (val > mejor) mejor = val;
+      if (val > alfa) alfa = val;
+      if (beta <= alfa || performance.now() > stats.tiempoLimite) break;
+    }
+    return mejor;
+  } else {
+    let peor = Infinity;
+    for (let i = 0; i < ordenados.length; i++) {
+      const m = ordenados[i];
+      const sim = simular(tab, m.f1, m.c1, m.f2, m.c2, m.mov, dr, ap);
+      const val = alfaBeta(sim.tab, profundidad - 1, alfa, beta, true, colorRaiz, nombreBot, sim.dr, sim.alPaso, stats);
+      if (val < peor) peor = val;
+      if (val < beta) beta = val;
+      if (beta <= alfa || performance.now() > stats.tiempoLimite) break;
+    }
+    return peor;
+  }
+}
+
+function elegirMovimientoBot(color, nombreBot, nivelNum) {
+  const movs = todosLosMovimientos(color, tablero, derechosEnroque, casillaAlPaso);
+  if (movs.length === 0) return null;
+  if (movs.length === 1) return movs[0];
+
+  const inicioMs = performance.now();
+  const esEter = nombreBot === 'Éter';
+
+  // Acceso exclusivo de Éter a la librería completa y mate directo
+  if (esEter) {
+    const pliesMate = nivelNum === 1 ? 2 : (nivelNum === 2 ? 3 : 4);
+    const ordenadosMate = ordenarMovimientos(movs, tablero, color, true);
+    for (let i = 0; i < ordenadosMate.length; i++) {
+      const m = ordenadosMate[i];
+      const sim = simular(tablero, m.f1, m.c1, m.f2, m.c2, m.mov, derechosEnroque, casillaAlPaso);
+      const mate = buscarMateRapido(
+        sim.tab,
+        color === 'blancas' ? 'negras' : 'blancas',
+        sim.dr,
+        sim.alPaso,
+        pliesMate - 1,
+        color,
+        inicioMs + 35
+      );
+      if (mate !== null && mate > 5000) return m;
+    }
+  } else {
+    // Alan (Londres) y Bruno (Siciliana) solo pueden consultar su propio repertorio inicial
+    const movRepertorio = consultarRepertorioRestringido(nombreBot, color, movs);
+    if (movRepertorio) return movRepertorio;
+  }
+
+  const presupuestoMs = nivelNum === 1 ? 15 : (nivelNum === 2 ? 35 : 65);
+  const profundidad = esEter
+    ? (nivelNum === 1 ? 2 : (nivelNum === 2 ? 3 : 3))
+    : (nivelNum === 1 ? 1 : (nivelNum === 2 ? 2 : 3));
+
+  const maxNodos = nivelNum === 1 ? 1200 : (nivelNum === 2 ? 3500 : 7500);
+  const ordenados = ordenarMovimientos(movs, tablero, color, esEter);
+  const escalaAntibucles = esEter ? 0.02 : 1.0;
+
+  let mejorMov = ordenados[0];
+  let mejorPuntaje = -Infinity;
+  const stats = { nodos: 0, maxNodos, tiempoLimite: inicioMs + presupuestoMs };
+
+  for (let i = 0; i < ordenados.length; i++) {
+    const m = ordenados[i];
+    const sim = simular(tablero, m.f1, m.c1, m.f2, m.c2, m.mov, derechosEnroque, casillaAlPaso);
+    let score = alfaBeta(
+      sim.tab,
+      profundidad - 1,
+      -Infinity,
+      Infinity,
+      false,
+      color,
+      nombreBot,
+      sim.dr,
+      sim.alPaso,
+      stats
+    );
+
+    score -= penalizacionAntibucles(m, tablero, color, derechosEnroque, casillaAlPaso, escalaAntibucles);
+
+    if (esEter) {
+      const imp = LIBRERIA_DE_MOVIMIENTOS.importancia;
+      const w = LIBRERIA_DE_MOVIMIENTOS.pesosVectoriales;
+      const victima = tablero[m.f2][m.c2];
+      if (victima) score += (imp[victima.toLowerCase()] || 0) * w.capturaFactor;
+      if (enJaque(color !== 'blancas', sim.tab)) score += w.jaqueDirecto;
+    }
+
+    const ruido = esEter
+      ? (nivelNum === 1 ? 0.6 : (nivelNum === 2 ? 0.1 : 0.02))
+      : (nivelNum === 1 ? 85 : (nivelNum === 2 ? 22 : 5));
+    score += (Math.random() - 0.5) * ruido;
+
+    if (score > mejorPuntaje) {
+      mejorPuntaje = score;
+      mejorMov = m;
+    }
+    if (performance.now() > stats.tiempoLimite && i >= 3) break;
+  }
+
+  return mejorMov;
+}
+
+// ============================================================
+// 🎮 FLUJO DE PARTIDA, TABLERO Y CONTROLES
+// ============================================================
+function notacionAlgebraica(tabAntes, f1, c1, f2, c2, mov) {
+  const cols = 'abcdefgh';
+  const filaDisp = f => 8 - f;
+  const pieza = tabAntes[f1][c1];
+  if (!pieza) return '';
+  if (mov && mov.enroque === 'corto') return 'O-O';
+  if (mov && mov.enroque === 'largo') return 'O-O-O';
+  const tipo = pieza.toLowerCase();
+  const captura = !!tabAntes[f2][c2] || !!(mov && mov.alPaso);
+  let txt = '';
+  if (tipo !== 'p') txt += tipo.toUpperCase();
+  else if (captura) txt += cols[c1];
+  if (captura) txt += 'x';
+  txt += `${cols[c2]}${filaDisp(f2)}`;
+  if (mov && mov.coronacion) txt += `=${mov.coronacion.toUpperCase()}`;
+  return txt;
+}
+
+function actualizarHistorialUI() {
+  historialEl.innerHTML = '';
+  for (let i = 0; i < historial.length; i += 2) {
+    const li = document.createElement('li');
+    const b = historial[i] || '';
+    const n = historial[i + 1] || '';
+    li.textContent = n ? `${b} · ${n}` : b;
+    historialEl.appendChild(li);
+  }
+  historialEl.scrollTop = historialEl.scrollHeight;
+}
+
+function actualizarRelojFinal() {
+  if (!relojFinalInicio || juegoTerminado) {
+    relojFinalEl.textContent = '';
+    return;
+  }
+  const transcurrido = Date.now() - relojFinalInicio;
+  const restante = Math.max(0, TIEMPO_FINAL_MS - transcurrido);
+  const segTotal = Math.ceil(restante / 1000);
+  const min = Math.floor(segTotal / 60);
+  const seg = segTotal % 60;
+  relojFinalEl.textContent = `⏱️ ${min}:${String(seg).padStart(2, '0')}`;
+  if (restante <= 0 && !juegoTerminado) {
+    finalizarPartida('Empate por tiempo límite', 'La partida concluyó al agotarse el reloj.', '🤝');
+  }
+}
+
+function iniciarRelojFinalSiAplica() {
+  if (relojFinalInicio) return;
+  const mat = analizarMaterial(tablero);
+  if (mat.blancas.length <= 4 && mat.negras.length <= 4) {
+    relojFinalInicio = Date.now();
+    relojFinalInterval = setInterval(actualizarRelojFinal, 500);
+    actualizarRelojFinal();
+  }
+}
+
+function finalizarPartida(titulo, descripcion, emoji = '🏆') {
+  if (juegoTerminado) return;
+  juegoTerminado = true;
+  botPensando = false;
+  botEnCola = false;
+  if (relojFinalInterval) {
+    clearInterval(relojFinalInterval);
+    relojFinalInterval = null;
+  }
+  ganadorEmojiEl.textContent = emoji;
+  ganadorTituloEl.textContent = titulo;
+  ganadorNombreEl.textContent = descripcion;
+  modalGanadorEl.classList.add('activo');
+  if (emoji === '🏆') sonidoVictoria();
+  else sonidoJaqueMate();
+}
+
+function jugadorActualEsBot() {
+  return turno === 'blancas' ? jugadorBlancas !== 'humano' : jugadorNegras !== 'humano';
+}
+
+function nombreJugadorActual() {
+  return turno === 'blancas' ? jugadorBlancas : jugadorNegras;
+}
+
+function verificarFinDeJuego() {
+  const movs = todosLosMovimientos(turno, tablero, derechosEnroque, casillaAlPaso);
+  const enJ = enJaque(turno === 'blancas', tablero);
+
+  if (movs.length === 0) {
+    if (enJ) {
+      const ganadorColor = turno === 'blancas' ? 'Negras' : 'Blancas';
+      const ganadorBot = turno === 'blancas' ? jugadorNegras : jugadorBlancas;
+      const etiqueta = ganadorBot !== 'humano' ? `${ganadorBot} (${ganadorColor})` : ganadorColor;
+      const botPerdedor = nombreJugadorActual();
+      if (botPerdedor !== 'humano') mostrarDialogo(botPerdedor, 'resistencia');
+      if (ganadorBot !== 'humano') mostrarDialogo(ganadorBot, 'victoria');
+      finalizarPartida('¡Jaque Mate!', `Ganan ${etiqueta}.`, '🏆');
+      return true;
+    } else {
+      finalizarPartida('¡Tablas por Ahogado!', `${nombreJugadorActual()} no tiene movimientos legales.`, '🤝');
+      return true;
+    }
+  }
+
+  const claveActual = claveTableroDe(tablero, derechosEnroque, casillaAlPaso, turno);
+  if ((posicionesRepetidas[claveActual] || 0) >= 3) {
+    finalizarPartida('¡Tablas por Repetición!', 'Se repitió la misma posición 3 veces.', '🔁');
+    return true;
+  }
+
+  if (medioMovimientos >= 100) {
+    finalizarPartida('¡Tablas!', 'Regla de los 50 movimientos sin captura ni avance de peón.', '⚖️');
+    return true;
+  }
+
+  const mat = analizarMaterial(tablero);
+  const soloReyes = mat.blancas.length === 1 && mat.negras.length === 1;
+  if (soloReyes) {
+    finalizarPartida('¡Tablas!', 'Material insuficiente (solo reyes).', '👑');
+    return true;
+  }
+
+  return false;
+}
+
+function ejecutarMovimientoConfirmado(f1, c1, f2, c2, movExtra = {}) {
+  if (juegoTerminado) return;
+  const tabAntes = clonarTablero(tablero);
+  const pieza = tablero[f1][c1];
+  if (!pieza) return;
+  const fueBlanca = esBlanca(pieza);
+  const actor = fueBlanca ? jugadorBlancas : jugadorNegras;
+  const tipoPieza = pieza.toLowerCase();
+  const esCaptura = !!tablero[f2][c2] || !!movExtra.alPaso;
+  const esEnroque = !!movExtra.enroque;
+  const esCoronacion = !!movExtra.coronacion || (tipoPieza === 'p' && (f2 === 0 || f2 === 7));
+
+  const sim = simular(tablero, f1, c1, f2, c2, movExtra, derechosEnroque, casillaAlPaso);
+  tablero = sim.tab;
+  derechosEnroque = sim.dr;
+  casillaAlPaso = sim.alPaso;
+  ultimoMovimiento = { f1, c1, f2, c2 };
+
+  historial.push(notacionAlgebraica(tabAntes, f1, c1, f2, c2, sim.mov));
+  actualizarHistorialUI();
+
+  if (esCaptura || tipoPieza === 'p') {
+    medioMovimientos = 0;
+    jugadasSinProgreso = 0;
+  } else {
+    medioMovimientos++;
+    jugadasSinProgreso++;
+  }
+
+  if (actor !== 'humano') {
+    historialJugadasBot.push({ color: fueBlanca ? 'blancas' : 'negras', f1, c1, f2, c2 });
+    if (historialJugadasBot.length > 24) historialJugadasBot.shift();
+  }
+
+  turno = fueBlanca ? 'negras' : 'blancas';
+  seleccionada = null;
+
+  const clavePos = claveTableroDe(tablero, derechosEnroque, casillaAlPaso, turno);
+  posicionesRepetidas[clavePos] = (posicionesRepetidas[clavePos] || 0) + 1;
+
+  const rivalEnJaque = enJaque(turno === 'blancas', tablero);
+
+  if (rivalEnJaque) sonidoJaque();
+  else if (esCoronacion) sonidoCoronacion();
+  else if (esCaptura) sonidoCapturar();
+  else sonidoMover();
+
+  if (actor !== 'humano') {
+    if (rivalEnJaque) mostrarDialogo(actor, 'jaque');
+    else if (esCoronacion) mostrarDialogo(actor, 'coronacion');
+    else if (esEnroque) mostrarDialogo(actor, 'enroque');
+    else if (esCaptura) mostrarDialogo(actor, 'captura');
+    else if (historial.length <= 4) mostrarDialogo(actor, 'apertura');
+    else if (Math.random() < 0.35) mostrarDialogo(actor, 'general');
+  }
+
+  iniciarRelojFinalSiAplica();
+  renderizar();
+
+  if (verificarFinDeJuego()) return;
+
+  if (jugadorActualEsBot()) {
+    programarTurnoBot();
+  }
+}
+
+function abrirModalCoronacion(f1, c1, f2, c2, movBase, fueBlanca) {
+  esperandoCoronacion = { f1, c1, f2, c2, movBase, fueBlanca };
+  const opciones = fueBlanca ? ['Q', 'R', 'B', 'N'] : ['q', 'r', 'b', 'n'];
+  opcionesEl.innerHTML = '';
+  for (const cod of opciones) {
+    const span = document.createElement('span');
+    span.textContent = simbolos[cod];
+    span.title = cod.toUpperCase();
+    span.addEventListener('click', () => {
+      const pendiente = esperandoCoronacion;
+      esperandoCoronacion = null;
+      modalEl.classList.remove('activo');
+      if (pendiente) {
+        ejecutarMovimientoConfirmado(
+          pendiente.f1, pendiente.c1, pendiente.f2, pendiente.c2,
+          { ...pendiente.movBase, coronacion: cod.toLowerCase() }
+        );
+      }
+    });
+    opcionesEl.appendChild(span);
+  }
+  modalEl.classList.add('activo');
+}
+
+function manejarClickCasilla(f, c) {
+  if (juegoTerminado || esperandoCoronacion || botPensando) return;
+  if (jugadorActualEsBot()) return;
+
+  const pieza = tablero[f][c];
+
+  if (seleccionada) {
+    const legales = movimientosLegales(seleccionada.fila, seleccionada.col, tablero, derechosEnroque, casillaAlPaso);
+    const destinoValido = legales.find(m => m.fila === f && m.col === c);
+    if (destinoValido) {
+      const piezaMov = tablero[seleccionada.fila][seleccionada.col];
+      const fueBlanca = esBlanca(piezaMov);
+      const esPromo = piezaMov && piezaMov.toLowerCase() === 'p' && (f === 0 || f === 7);
+      const f1 = seleccionada.fila, c1 = seleccionada.col;
+      seleccionada = null;
+      if (esPromo) {
+        abrirModalCoronacion(f1, c1, f, c, destinoValido, fueBlanca);
+      } else {
+        ejecutarMovimientoConfirmado(f1, c1, f, c, destinoValido);
+      }
+      return;
+    }
+  }
+
+  if (pieza && esDelTurno(pieza)) {
+    seleccionada = { fila: f, col: c };
+  } else {
+    seleccionada = null;
+  }
+  renderizar();
+}
+
+function renderizar() {
+  turnoEl.textContent = `Turno: ${turno === 'blancas' ? 'Blancas' : 'Negras'}`;
+  const actual = nombreJugadorActual();
+  quienJuegaEl.textContent = actual === 'humano' ? 'Humano' : `Bot: ${actual} (${nivelEl.options[nivelEl.selectedIndex].text})`;
+
+  const enJ = enJaque(turno === 'blancas', tablero);
+  estadoEl.textContent = botPensando ? 'Pensando...' : (enJ ? '¡JAQUE!' : '');
+
+  const reyJaque = enJ ? encontrarRey(turno === 'blancas', tablero) : null;
+  const legalesSel = seleccionada
+    ? movimientosLegales(seleccionada.fila, seleccionada.col, tablero, derechosEnroque, casillaAlPaso)
+    : [];
+
+  tableroEl.innerHTML = '';
+  for (let f = 0; f < 8; f++) for (let c = 0; c < 8; c++) {
+    const div = document.createElement('div');
+    const esClara = (f + c) % 2 === 0;
+    div.className = `casilla ${esClara ? 'clara' : 'oscura'}`;
+
+    if (seleccionada && seleccionada.fila === f && seleccionada.col === c) {
+      div.classList.add('seleccionada');
+    }
+    if (ultimoMovimiento &&
+        ((ultimoMovimiento.f1 === f && ultimoMovimiento.c1 === c) ||
+         (ultimoMovimiento.f2 === f && ultimoMovimiento.c2 === c))) {
+      div.classList.add('ultimo-mov');
+    }
+    if (reyJaque && reyJaque.fila === f && reyJaque.col === c) {
+      div.classList.add('en-jaque');
+    }
+    const movDestino = legalesSel.find(m => m.fila === f && m.col === c);
+    if (movDestino) {
+      div.classList.add('movimiento-posible');
+      if (tablero[f][c] || movDestino.alPaso) div.classList.add('captura');
+    }
+
+    const p = tablero[f][c];
+    if (p) {
+      const span = document.createElement('span');
+      span.className = esBlanca(p) ? 'blanca' : 'negra';
+      span.textContent = simbolos[p] || p;
+      div.appendChild(span);
+    }
+
+    div.addEventListener('click', () => manejarClickCasilla(f, c));
+    tableroEl.appendChild(div);
+  }
+}
+
+function programarTurnoBot() {
+  if (juegoTerminado || botEnCola || !jugadorActualEsBot()) return;
+  botEnCola = true;
+  const delay = jugadorBlancas !== 'humano' && jugadorNegras !== 'humano' ? 120 : 80;
+
+  setTimeout(() => {
+    botEnCola = false;
+    if (juegoTerminado || !jugadorActualEsBot()) return;
+    botPensando = true;
+    renderizar();
+
+    setTimeout(() => {
+      if (juegoTerminado || !jugadorActualEsBot()) {
+        botPensando = false;
+        renderizar();
+        return;
+      }
+      const colorTurno = turno;
+      const botNombre = nombreJugadorActual();
+      const jugada = elegirMovimientoBot(colorTurno, botNombre, nivel);
+      botPensando = false;
+
+      if (jugada) {
+        ejecutarMovimientoConfirmado(jugada.f1, jugada.c1, jugada.f2, jugada.c2, jugada.mov || {});
+      } else {
+        renderizar();
+        verificarFinDeJuego();
+      }
+    }, 10);
+  }, delay);
+}
+
+function aplicarModoDesdeSelector() {
+  modo = modoEl.value;
+  switch (modo) {
+    case 'humano-blancas': jugadorBlancas = 'humano'; jugadorNegras = 'Alan'; break;
+    case 'humano-negras':  jugadorBlancas = 'Alan';   jugadorNegras = 'humano'; break;
+    case 'humano-eter':    jugadorBlancas = 'humano'; jugadorNegras = 'Éter'; break;
+    case 'eter-humano':    jugadorBlancas = 'Éter';   jugadorNegras = 'humano'; break;
+    case 'alan-alan':      jugadorBlancas = 'Alan';   jugadorNegras = 'Alan'; break;
+    case 'alan-alexandra': jugadorBlancas = 'Alan';   jugadorNegras = 'Alexandra'; break;
+    case 'alexandra-alan': jugadorBlancas = 'Alexandra'; jugadorNegras = 'Alan'; break;
+    case 'alan-bruno':     jugadorBlancas = 'Alan';   jugadorNegras = 'Bruno'; break;
+    case 'bruno-alan':     jugadorBlancas = 'Bruno';  jugadorNegras = 'Alan'; break;
+    case 'alexandra-bruno':jugadorBlancas = 'Alexandra'; jugadorNegras = 'Bruno'; break;
+    case 'bruno-alexandra':jugadorBlancas = 'Bruno';  jugadorNegras = 'Alexandra'; break;
+    case 'alexandra-alexandra': jugadorBlancas = 'Alexandra'; jugadorNegras = 'Alexandra'; break;
+    case 'bruno-bruno':    jugadorBlancas = 'Bruno';  jugadorNegras = 'Bruno'; break;
+    case 'eter-alan':      jugadorBlancas = 'Éter';   jugadorNegras = 'Alan'; break;
+    case 'alan-eter':      jugadorBlancas = 'Alan';   jugadorNegras = 'Éter'; break;
+    case 'eter-alexandra': jugadorBlancas = 'Éter';   jugadorNegras = 'Alexandra'; break;
+    case 'alexandra-eter': jugadorBlancas = 'Alexandra'; jugadorNegras = 'Éter'; break;
+    case 'eter-bruno':     jugadorBlancas = 'Éter';   jugadorNegras = 'Bruno'; break;
+    case 'bruno-eter':     jugadorBlancas = 'Bruno';  jugadorNegras = 'Éter'; break;
+    case 'eter-eter':      jugadorBlancas = 'Éter';   jugadorNegras = 'Éter'; break;
+    case 'humano-humano':  jugadorBlancas = 'humano'; jugadorNegras = 'humano'; break;
+    default:               jugadorBlancas = 'humano'; jugadorNegras = 'Alan';
+  }
+}
+
+function reiniciarPartida() {
+  if (relojFinalInterval) {
+    clearInterval(relojFinalInterval);
+    relojFinalInterval = null;
+  }
+  tablero = JSON.parse(JSON.stringify(estadoInicial));
+  turno = 'blancas';
+  seleccionada = null;
+  ultimoMovimiento = null;
+  historial = [];
+  medioMovimientos = 0;
+  derechosEnroque = { K:true, Q:true, k:true, q:true };
+  casillaAlPaso = null;
+  esperandoCoronacion = null;
+  botPensando = false;
+  botEnCola = false;
+  juegoTerminado = false;
+  posicionesRepetidas = {};
+  historialJugadasBot = [];
+  relojFinalInicio = null;
+  relojFinalEl.textContent = '';
+  jugadasSinProgreso = 0;
+  burbujaEl.classList.remove('activa');
+  modalEl.classList.remove('activo');
+  modalGanadorEl.classList.remove('activo');
+
+  aplicarModoDesdeSelector();
+  nivel = parseInt(nivelEl.value, 10) || 2;
+
+  const claveInicial = claveTableroDe(tablero, derechosEnroque, casillaAlPaso, turno);
+  posicionesRepetidas[claveInicial] = 1;
+
+  actualizarHistorialUI();
+  renderizar();
+
+  if (jugadorActualEsBot()) {
+    programarTurnoBot();
+  }
+}
+
+document.getElementById('reset').addEventListener('click', reiniciarPartida);
+btnRevancha.addEventListener('click', reiniciarPartida);
+modoEl.addEventListener('change', reiniciarPartida);
+nivelEl.addEventListener('change', () => {
+  nivel = parseInt(nivelEl.value, 10) || 2;
+  renderizar();
+});
+
+reiniciarPartida();
+</script>
+</body>
+</html>

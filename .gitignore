@@ -1,0 +1,10 @@
+# Datos personales: base de datos, sesión y cookies del navegador
+data/
+logs/
+*.log
+Informes visión artificial/
+
+# Generados
+__pycache__/
+*.pyc
+*.lnk

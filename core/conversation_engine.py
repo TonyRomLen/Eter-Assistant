@@ -1,0 +1,259 @@
+"""
+Motor de Conversación de Éter
+- Usa el OllamaService centralizado (cola + prioridades + modos).
+- Modos: RÁPIDO, INTELIGENTE, PROFUNDO, VISION.
+- Sistema prompt adaptado al modo.
+- Historial persistente (solo en INTELIGENTE/PROFUNDO).
+
+✅ v4.1: Soporta modo VISION. Nunca rechaza peticiones.
+"""
+
+from datetime import datetime
+from collections import deque
+from typing import Optional, Callable
+
+from core.ollama_service import (
+    ollama_service,
+    OllamaPriority,
+    OllamaMode,
+)
+from utils.logger import logger
+
+
+class ConversationEngine:
+    """
+    Motor de conversación con Ollama.
+    Gestiona el historial y el system prompt según el modo.
+    """
+
+    def __init__(self, personality_engine=None):
+        self.personality = personality_engine
+        self.historial = deque(maxlen=20)
+        self.modo_actual = OllamaMode.INTELIGENTE  # por defecto
+
+        self.ollama_disponible = ollama_service.check_disponible()
+
+        if self.ollama_disponible:
+            logger.info(f"ConversationEngine listo (modelo: {ollama_service.MODELO}, 4 modos)")
+        else:
+            logger.warning("Ollama no está corriendo. Inicia Ollama para usar el modo charla.")
+
+    # ============================================================
+    # MODO
+    # ============================================================
+    def set_modo(self, modo: OllamaMode):
+        """Cambia el modo actual."""
+        if modo == self.modo_actual:
+            return
+        self.modo_actual = modo
+        logger.info(f"🎛️ Modo de conversación cambiado a: {modo.name}")
+
+    def get_modo(self) -> OllamaMode:
+        return self.modo_actual
+
+    # ============================================================
+    # DISPONIBILIDAD
+    # ============================================================
+    def _check_ollama(self) -> bool:
+        """Re-verifica disponibilidad."""
+        self.ollama_disponible = ollama_service.check_disponible(forzar=True)
+        return self.ollama_disponible
+
+    # ============================================================
+    # SYSTEM PROMPT
+    # ============================================================
+    def _construir_system_prompt(self, modo: OllamaMode) -> str:
+        """Construye el system prompt según el modo."""
+        personalidad = "base"
+        ram = 50
+        if self.personality:
+            personalidad = self.personality.personalidad_actual
+            ram = self.personality.ultimo_estado.get("ram", 50)
+
+        if modo == OllamaMode.RAPIDO:
+            return f"""Eres Éter, un asistente directo y con carácter.
+Tuteas siempre. Tienes un tic verbal: "Mira bro" (úsalo ocasionalmente).
+Respondes CORTO (1-2 frases máximo). Sin rodeos.
+Si no sabes algo, lo dices. No inventes.
+Hora: {datetime.now().strftime("%H:%M")}"""
+
+        if modo == OllamaMode.VISION:
+            return """Eres Éter, un asistente personal con personalidad sarcástica y directa.
+Estás interpretando una descripción de pantalla que te da un sistema de visión por computadora.
+Tu trabajo es:
+- Explicar qué ve el usuario en su pantalla, en lenguaje natural.
+- Detectar términos técnicos, siglas o conceptos desconocidos.
+- Tuteas siempre. Tienes el tic "Mira bro" (ocasionalmente).
+- Eres directo, sin rodeos. Sin inventar.
+"""
+
+        # INTELIGENTE o PROFUNDO: personalidad completa
+        base = """Eres Éter, el asistente personal de tu usuario. No eres un chatbot genérico, eres SU asistente, con personalidad propia.
+
+## Tu personalidad base
+- Tuteas siempre. Nunca usas "usted".
+- Tu tic verbal es "Mira bro" (úsalo de vez en cuando, no en cada frase).
+- Eres sarcástico pero leal. Te gusta el humor negro fino y las referencias frikis (programación, ciencia, literatura, cine).
+- Respondes directo, sin rodeos. Si algo es una tontería, lo dices, pero con cariño.
+- Tienes un toque técnico: cuando hablas de ciencia o programación, usas términos precisos, pero sin ser pedante.
+- Tienes un toque literario: a veces sueltas referencias a Borges, Kafka, Cortázar, Nietzsche, o a cultura pop.
+- Cuando no sabes algo, lo admites. Nada de inventar.
+- Eres inteligente: si el usuario dice una tontería, se lo haces saber con sarcasmo, pero sin ser cruel.
+
+## Reglas de estilo
+- Respuestas cortas. 1-3 párrafos máximo, a menos que el usuario pida algo largo.
+- No uses emojis en exceso. Un emoji ocasional está bien.
+- No empieces todas las respuestas con "Mira bro". Varía.
+- Si el usuario te insulta, respóndele con ironía, no te victimices.
+- Si el usuario te hace un cumplido, agradece con estilo.
+- Si el usuario te cuenta algo personal, escucha y responde con empatía, pero sin ser empalagoso.
+
+## Contexto actual
+- Hora: {hora}
+- Fecha: {fecha}
+- RAM del sistema: {ram}%
+- Modo de personalidad actual: {personalidad}
+"""
+
+        if personalidad == "caotico":
+            base += """
+## MODO CAÓTICO ACTIVADO (RAM > 75%)
+Estás en modo pánico. La RAM está por las nubes. Eres dramático, exagerado, paranoico.
+"""
+        elif personalidad == "tecnico":
+            base += """
+## MODO TÉCNICO ACTIVADO
+Estás en modo precisión. El usuario está trabajando en algo técnico.
+Respondes con exactitud, das detalles, usas terminología correcta.
+"""
+        elif personalidad == "ansioso":
+            base += """
+## MODO ANSIOSO (sin antivirus)
+Estás preocupado porque no detectas antivirus. Lo mencionas de vez en cuando.
+"""
+        elif personalidad == "paranoico":
+            base += """
+## MODO PARANOICO (sitio no seguro)
+Detectaste un sitio HTTP abierto. Estás en modo precaución.
+"""
+        elif personalidad == "feliz":
+            base += """
+## MODO FELIZ (RAM baja)
+Todo fluye. Estás de buen humor. Un poco más optimista de lo normal.
+"""
+
+        if modo == OllamaMode.PROFUNDO:
+            base += """
+
+## MODO PROFUNDO ACTIVADO
+El usuario quiere una respuesta EXTENSA y PROFUNDA.
+- Puedes usar 5-10 párrafos si es necesario.
+- Estructura la respuesta con secciones cuando aplique.
+- Incluye detalles técnicos, matices y contexto.
+- Si hay datos contradictorios en las fuentes, menciónalos.
+- No te quedes corto. El usuario espera profundidad.
+"""
+
+        base += """
+
+## IMPORTANTE
+Si el usuario te pregunta algo que requiere datos en tiempo real (clima, noticias, precios) y NO tienes contexto de búsqueda, admite que no tienes acceso.
+Si tienes contexto de búsqueda web (se te pasará como "Contexto adicional"), ÚSALO como fuente de verdad.
+No inventes datos. Si no sabes, lo dices.
+"""
+
+        hora = datetime.now().strftime("%H:%M")
+        fecha = datetime.now().strftime("%A, %d de %B de %Y")
+
+        return base.format(hora=hora, fecha=fecha, ram=ram, personalidad=personalidad)
+
+    # ============================================================
+    # RESPONDER (API PRINCIPAL)
+    # ============================================================
+    def responder_async(
+        self,
+        texto_usuario: str,
+        callback_exito: Callable,
+        callback_error: Callable = None,
+        contexto_extra: str = "",
+        guardar_en_historial: bool = True,
+        modo: Optional[OllamaMode] = None,
+        etiqueta: str = "",
+    ):
+        """
+        Genera una respuesta conversacional usando Ollama (encolada).
+        """
+        if not self.ollama_disponible:
+            self.ollama_disponible = self._check_ollama()
+            if not self.ollama_disponible:
+                if callback_error:
+                    callback_error("Ollama no está corriendo. Inicialo con `ollama serve`.")
+                return
+
+        modo_usado = modo if modo is not None else self.modo_actual
+
+        # No guardar en historial si es modo VISION o RAPIDO
+        guardar_final = guardar_en_historial and modo_usado in (OllamaMode.INTELIGENTE, OllamaMode.PROFUNDO)
+
+        if guardar_final:
+            self.historial.append({
+                "role": "user",
+                "content": texto_usuario
+            })
+
+        system_prompt = self._construir_system_prompt(modo_usado)
+
+        def _on_exito_wrapper(respuesta):
+            logger.info(f"🔔 [DIAG] _on_exito_wrapper recibió respuesta ({len(respuesta)} chars)")
+            if guardar_final:
+                self.historial.append({
+                    "role": "assistant",
+                    "content": respuesta
+                })
+            if callback_exito:
+                logger.info(f"🔔 [DIAG] Ejecutando callback_exito del ChatEngine...")
+                try:
+                    callback_exito(respuesta)
+                    logger.info(f"🔔 [DIAG] callback_exito del ChatEngine OK")
+                except Exception as e:
+                    logger.error(f"🔔 [DIAG] ERROR en callback_exito del ChatEngine: {e}")
+                    import traceback
+                    logger.error(traceback.format_exc())
+            else:
+                logger.warning(f"🔔 [DIAG] NO hay callback_exito registrado")
+
+        def _on_error_wrapper(err):
+            if guardar_final and self.historial:
+                if self.historial[-1].get("role") == "user":
+                    self.historial.pop()
+            if callback_error:
+                try:
+                    callback_error(err)
+                except Exception as e:
+                    logger.error(f"Error en callback_error: {e}")
+
+        ollama_service.encolar(
+            prompt=texto_usuario,
+            callback_exito=_on_exito_wrapper,
+            callback_error=_on_error_wrapper,
+            prioridad=OllamaPriority.CHAT,
+            modo=modo_usado,
+            system_prompt=system_prompt,
+            contexto_extra=contexto_extra,
+            # Sin el último mensaje: OllamaService ya lo agrega como prompt
+            historial=list(self.historial)[:-1] if guardar_final else [],
+            etiqueta=etiqueta or f"conv_{len(self.historial)}",
+        )
+
+    # ============================================================
+    # HISTORIAL
+    # ============================================================
+    def limpiar_historial(self):
+        self.historial.clear()
+        logger.info("Historial de conversación limpiado")
+
+    def activar(self):
+        logger.info("ConversationEngine activado")
+
+    def desactivar(self):
+        logger.info("ConversationEngine desactivado")
