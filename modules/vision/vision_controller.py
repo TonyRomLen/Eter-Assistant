@@ -87,14 +87,14 @@ class VisionController:
     # ============================================================
     # PANTALLA
     # ============================================================
-    def iniciar_lector_pantalla(self, titulo_ventana, callback):
-        """callback(Analisis), o callback(None) si la ventana se cerró."""
+    def iniciar_lector_pantalla(self, titulo_ventana, callback, **opciones):
+        """callback(Analisis), o callback(None) si la ventana se cerró. opciones: umbral, describir_al_empezar."""
         if titulo_ventana:
             if not self.screen.seleccionar_ventana(titulo_ventana):
                 return f"❌ No encontré la ventana: {titulo_ventana}"
         else:
             self.screen.usar_pantalla_completa()
-        if not self.screen.iniciar(callback):
+        if not self.screen.iniciar(callback, **opciones):
             return "❌ No se pudo iniciar el lector de pantalla."
         return (f"🎥 Lector de pantalla **iniciado** ({self.screen.nombre_region}).\n"
                 "Te aviso cuando algo cambie. Para parar: `detén el lector de pantalla`.")

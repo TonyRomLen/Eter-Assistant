@@ -271,14 +271,18 @@ class ChatEngine(QObject):
         # ============================================================
         # PRESENCIA
         # ============================================================
+        frase = intent_router.normalizar(intent_router.limpiar(text))
+        if re.fullmatch(r"(?:(?:activa(?:r)?|activate|enciende|pon|inicia)(?: el)?(?: modo)? jarvis|modo jarvis|jarvis)", frase):
+            return "__JARVIS_ON__"
+        if re.fullmatch(r"(?:(?:desactiva(?:r)?|apaga|quita|sal(?:ir)? del?)(?: el)?(?: modo)? jarvis|adios jarvis"
+                        r"|duermete jarvis|modo normal)", frase):
+            return "__JARVIS_OFF__"
+
         comandos_mostrar_presencia = [
-            "jarvis", "widget", "presencia", "despierta", "muéstrate",
-            "muestrate", "aparece", "actívate jarvis", "activa jarvis"
+            "widget", "presencia", "despierta", "muéstrate", "muestrate", "aparece",
         ]
         comandos_ocultar_presencia = [
-            "ocúltate", "ocultate", "adiós jarvis", "adios jarvis",
-            "cierra el widget", "duérmete jarvis", "duermete jarvis",
-            "esconde la presencia", "oculta la presencia"
+            "ocúltate", "ocultate", "cierra el widget", "esconde la presencia", "oculta la presencia"
         ]
 
         if not es_pregunta and any(cmd in text_lower for cmd in comandos_mostrar_presencia):
@@ -319,21 +323,15 @@ class ChatEngine(QObject):
         # ============================================================
         # VOZ
         # ============================================================
-        if not es_pregunta and any(cmd in text_lower for cmd in [
-            "activa la escucha", "actívate", "activate",
-            "oye", "pon atención", "pon atencion", "escúchame", "escuchame"
-        ]):
+        if frase in ("activa la escucha", "activa la voz", "activate", "oye", "pon atencion", "escuchame"):
             if self.voice_engine and not self.voice_engine.is_listening():
                 self.voice_engine.start()
                 self._enviar_al_chat("🎤 Escucha por voz **activada**", "system")
                 return "🎤 Te escucho, bro."
             return "🎤 Ya estoy escuchando."
 
-        if not es_pregunta and any(cmd in text_lower for cmd in [
-            "deja de escuchar", "desactiva la escucha", "silencio",
-            "ya no escuches", "duérmete", "duermete", "no escuches más",
-            "no escuches mas", "cállate", "callate"
-        ]):
+        if frase in ("deja de escuchar", "desactiva la escucha", "desactiva la voz", "silencio",
+                     "ya no escuches", "duermete", "no escuches mas", "callate"):
             if self.voice_engine and self.voice_engine.is_listening():
                 self.voice_engine.stop()
                 self._enviar_al_chat("🎤 Escucha por voz **desactivada**", "system")
@@ -567,6 +565,25 @@ class ChatEngine(QObject):
         self.lector_pantalla_activo = self.vision.lector_activo()
         self.lector_ventana_titulo = titulo_ventana or "Pantalla completa"
 
+    def vigilar_cambios_grandes(self):
+        """Modo JARVIS: toda la pantalla, sin describir al empezar; solo si cambia más del 95 %."""
+        def _on_captura(datos):
+            if datos is None:
+                return
+            self._explicar_vision(
+                datos, "Mi pantalla cambió casi por completo. Di en 1 o 2 frases qué hay ahora "
+                "y si hay algo importante.",
+                al_terminar=self.vision.lector_listo,
+                vigente=self.vision.lector_activo,
+            )
+
+        if self.vision.lector_activo():
+            self.vision.detener_lector_pantalla()
+        msg = self.vision.iniciar_lector_pantalla(None, _on_captura, umbral=0.95, describir_al_empezar=False)
+        self.lector_pantalla_activo = self.vision.lector_activo()
+        self.lector_ventana_titulo = "Pantalla completa" if self.lector_pantalla_activo else None
+        return self.lector_pantalla_activo or msg
+
     def _detener_lector_pantalla(self):
         self.lector_pantalla_activo = False
         self.lector_ventana_titulo = None
@@ -717,14 +734,6 @@ class ChatEngine(QObject):
                 respuesta = latex_engine.convertir_a_latex(respuesta)
             self._enviar_al_chat(respuesta, "eter")
             self._desactivar_thinking()
-
-            # En modo código la lee ChatWindow, sin los bloques de código
-            if self.voice_engine is not None and not es_codigo:
-                try:
-                    if self.voice_engine.is_listening():
-                        self.voice_engine.leer_respuesta(respuesta)
-                except Exception as e:
-                    logger.error(f"Error leyendo con voz: {e}")
 
         def _on_error(error):
             self._enviar_al_chat(
@@ -1119,7 +1128,8 @@ class ChatEngine(QObject):
         return """
 🌟 **Comandos:**
 
-🔮 **Presencia:** `jarvis` / `despierta` / `ocúltate`
+🔮 **Modo JARVIS:** `modo jarvis` / `adiós jarvis` — Minimiza el chat, escucha, charla y te avisa si la pantalla cambia más del 95 %
+🔮 **Presencia:** `despierta` / `ocúltate`
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo
 💬 **Charla con Ollama:** `modo charla` / `modo comandos`
 🎤 **Voz:** `activa la escucha` / `deja de escuchar`

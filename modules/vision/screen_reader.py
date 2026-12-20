@@ -51,6 +51,7 @@ class ScreenReader:
         self.ocupado = threading.Event()    # ChatEngine sigue con la anterior
         self._parar = threading.Event()
         self._hilo = None
+        self.umbral, self.describir_al_empezar = UMBRAL_CAMBIO_ESCENA, True
         logger.info("ScreenReader (v6) inicializado")
 
     def listar_ventanas(self):
@@ -70,9 +71,11 @@ class ScreenReader:
         frame = comun.capturar_pantalla()
         return None if frame is None else describir(frame)
 
-    def iniciar(self, callback):
+    def iniciar(self, callback, umbral=UMBRAL_CAMBIO_ESCENA, describir_al_empezar=True):
+        """umbral: parte de la imagen que debe cambiar para volver a describir."""
         if self.corriendo or not comun.HAS_MSS:
             return False
+        self.umbral, self.describir_al_empezar = umbral, describir_al_empezar
         self.corriendo = True
         self._parar = threading.Event()
         self.ocupado.clear()
@@ -88,6 +91,10 @@ class ScreenReader:
     def _bucle(self, callback, parar):
         """Describe al empezar y después solo cuando la imagen cambia."""
         descrita, ultima = None, 0.0
+        if not self.describir_al_empezar:       # la primera captura solo sirve de referencia
+            frame = comun.capturar_ventana(self.hwnd) if self.hwnd else comun.capturar_pantalla()
+            if frame is not None:
+                descrita = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         while not parar.is_set():
             try:
                 if not self.ocupado.is_set() and time.monotonic() - ultima >= MIN_ENTRE_DESCRIPCIONES:
@@ -100,7 +107,7 @@ class ScreenReader:
                     grises = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     # Contra lo último descrito, para notar también los cambios lentos
                     if descrita is None or comun.porcentaje_cambio(
-                            descrita, grises, UMBRAL_GRIS) > UMBRAL_CAMBIO_ESCENA:
+                            descrita, grises, UMBRAL_GRIS) > self.umbral:
                         descrita, ultima = grises, time.monotonic()
                         self.ocupado.set()
                         callback(describir(frame))

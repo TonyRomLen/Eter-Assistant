@@ -32,6 +32,9 @@ except ImportError:
     logger.warning("pyttsx3 no instalado. El fallback de TTS no funcionara.")
 
 
+PAUSA_MAXIMA = 120.0                # segundos
+
+
 class VoiceEngine(QObject):
     """Motor de voz simplificado: solo escucha, emite texto y lee."""
 
@@ -56,6 +59,7 @@ class VoiceEngine(QObject):
         self._is_listening = False
         self._processing = False
         self._speaking = False
+        self._pausada_desde = 0.0        # para no quedarse pausada para siempre
         self._lock = threading.Lock()
 
         self.thread = None
@@ -375,17 +379,26 @@ class VoiceEngine(QObject):
         return self._is_listening
 
     def pausar_escucha(self):
+        """Mientras Éter procesa lo que dijiste. reanudar_escucha() la vuelve a abrir."""
         with self._lock:
             self._processing = True
+            self._pausada_desde = time.monotonic()
 
     def reanudar_escucha(self):
         with self._lock:
             self._processing = False
 
+    def _ocupada(self):
+        """Procesando o hablando. Una pausa que nadie cerró se suelta sola."""
+        if self._processing and time.monotonic() - self._pausada_desde > PAUSA_MAXIMA:
+            logger.warning("Voz: la respuesta no llegó; vuelvo a escuchar.")
+            self.reanudar_escucha()
+        return self._processing or self._speaking
+
     def _listen_loop(self):
         while self._is_listening:
             try:
-                if self._processing or self._speaking:
+                if self._ocupada():
                     time.sleep(0.1)
                     continue
 
@@ -399,13 +412,14 @@ class VoiceEngine(QObject):
                         phrase_time_limit=None
                     )
 
+                # Si mientras grababa empezó a hablar Éter, se estaría oyendo a sí mismo
+                if self._ocupada() or not self._is_listening:
+                    continue
                 try:
                     text = self.recognizer.recognize_google(audio, language="es-ES")
                     logger.info(f"Voz: Detectado: '{text}'")
 
-                    with self._lock:
-                        self._processing = True
-
+                    self.pausar_escucha()
                     self.texto_reconocido.emit(text)
 
                 except sr.UnknownValueError:
@@ -420,7 +434,7 @@ class VoiceEngine(QObject):
             except Exception as e:
                 if "listening" not in str(e):
                     logger.error(f"Voz: Error en bucle: {e}")
-                with self._lock:
-                    self._processing = False
+                    time.sleep(1.0)         # p. ej. micrófono ocupado: reintenta sin saturar
+                self.reanudar_escucha()
 
             time.sleep(0.1)

@@ -444,7 +444,7 @@ class PresenceWidget(QWidget):
     def open_chat(self):
         self.hide_presence()
         if self.parent_window:
-            self.parent_window.show()
+            self.parent_window.showNormal()
             self.parent_window.raise_()
             self.parent_window.activateWindow()
             if hasattr(self.parent_window, 'input_field'):

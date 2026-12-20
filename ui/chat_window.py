@@ -470,7 +470,12 @@ class ChatWindow(QMainWindow):
         menu = QMenu(self)
         menu.setStyleSheet(MENU_STYLE)
 
-        act_presencia = QAction("🔮  Presencia JARVIS", self)
+        act_jarvis = QAction("🔮  Modo JARVIS", self)
+        act_jarvis.setCheckable(True)
+        act_jarvis.triggered.connect(lambda checked: self.add_message(
+            self.activar_jarvis() if checked else self.desactivar_jarvis(), "system"))
+        menu.addAction(act_jarvis)
+        act_presencia = QAction("✨  Mostrar presencia", self)
         act_presencia.triggered.connect(self._toggle_presencia)
         menu.addAction(act_presencia)
 
@@ -490,7 +495,10 @@ class ChatWindow(QMainWindow):
         act_contexto.setCheckable(True)
         act_contexto.triggered.connect(lambda checked: self.add_message(
             self.chat_engine._set_contexto_vision(checked), "system"))
-        menu.aboutToShow.connect(lambda: act_contexto.setChecked(self.chat_engine.contexto_vision_activo()))
+        menu.aboutToShow.connect(lambda: (
+            act_contexto.setChecked(self.chat_engine.contexto_vision_activo()),
+            act_jarvis.setChecked(self.jarvis_activo),
+            self.act_voz_menu.setChecked(self.voice_engine.is_listening())))
         menu.addAction(act_contexto)
         menu.addSeparator()
 
@@ -687,6 +695,54 @@ class ChatWindow(QMainWindow):
             self.presence_widget.show_presence("¿Cómo puedo ayudarte?")
             self.add_message("🔮 Presencia **activada**", "system")
 
+    # ============================================================
+    # MODO JARVIS: chat minimizado, escucha + charla + vigilancia de pantalla
+    # ============================================================
+    jarvis_activo = False
+
+    def activar_jarvis(self):
+        if self.jarvis_activo:
+            return "🔮 El modo JARVIS ya está activo."
+        ce = self.chat_engine
+        self._antes_de_jarvis = {"voz": self.voice_engine.is_listening(), "charla": ce.modo_charla}
+        partes = []
+        if not ce.modo_charla:
+            msg = ce.toggle_modo_charla(True)
+            if not ce.modo_charla:
+                partes.append(msg)          # Ollama apagado: sigue sin charla
+            self.act_charla_menu.setChecked(ce.modo_charla)
+        if not self.voice_engine.is_listening():
+            self.voice_engine.start()
+        self.voice_engine.reanudar_escucha()
+        vigilancia = ce.vigilar_cambios_grandes()
+        if vigilancia is not True:
+            partes.append(vigilancia)
+        self.jarvis_activo = True
+        if self.presence_widget:
+            self.presence_widget.show_presence("Modo JARVIS. Te escucho.")
+        QTimer.singleShot(400, self.showMinimized)
+        return "\n\n".join(["🔮 **Modo JARVIS activado.** Te escucho y platicamos. Veo la pantalla solo si me lo "
+                             "pides (`describe mi pantalla`) o si cambia más del 95 %. Para salir: `adiós jarvis`."]
+                            + partes)
+
+    def desactivar_jarvis(self):
+        if not self.jarvis_activo:
+            return "🔮 El modo JARVIS no estaba activo."
+        self.jarvis_activo = False
+        ce, antes = self.chat_engine, self._antes_de_jarvis
+        ce._detener_lector_pantalla()
+        if not antes["charla"] and ce.modo_charla:
+            ce.toggle_modo_charla(False)
+            self.act_charla_menu.setChecked(False)
+        if not antes["voz"]:
+            self.voice_engine.stop()
+        if self.presence_widget:
+            self.presence_widget.hide_presence()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        return "🔮 **Modo JARVIS desactivado.** Todo vuelve a como estaba."
+
     def _toggle_voz(self):
         if self.voice_engine.is_listening():
             self.voice_engine.stop()
@@ -803,15 +859,22 @@ class ChatWindow(QMainWindow):
         self.chat_area.add_message(html, sender)
         self.chat_engine.add_to_history(text, sender)
 
-        if sender == "eter":
-            if not self.chat_engine.modo_charla and self.voice_engine.is_listening():
-                if "Déjame pensar" not in text and "Estoy pensando" not in text:
-                    self.voice_engine.leer_respuesta(texto_para_voz(text))
-                    logger.info("🔊 [TTS] Leyendo respuesta de Éter en voz alta.")
+        if sender == "eter" and "Déjame pensar" not in text and "Estoy pensando" not in text:
+            if self.voice_engine.is_listening():
+                self.voice_engine.leer_respuesta(texto_para_voz(text))
+                logger.info("🔊 [TTS] Leyendo respuesta de Éter en voz alta.")
+                # Mientras habla no escucha; al terminar vuelve sola
+                self.voice_engine.reanudar_escucha()
+            if self.jarvis_activo and self.presence_widget:
+                resumen = texto_para_voz(text).strip()
+                self.presence_widget.show_presence(resumen[:140] + ("…" if len(resumen) > 140 else ""))
 
     @Slot(str)
     def _procesar_texto_de_voz(self, text):
         logger.info(f"🎤 [VOZ → Input] '{text}'")
+        if self.jarvis_activo and self.presence_widget:
+            self.presence_widget.show_presence(f"🎤 {text}")
+            self.presence_widget.actualizar_estado("thinking")
         self.input_field.setText(text)
         QTimer.singleShot(120, self.send_message)
 
@@ -885,6 +948,16 @@ class ChatWindow(QMainWindow):
 
         response = self.chat_engine.process_command(text)
 
+        if response is not None:    # ya respondió: la escucha vuelve (mientras habla sigue en pausa)
+            self.voice_engine.reanudar_escucha()
+
+        if response in ("__JARVIS_ON__", "__JARVIS_OFF__"):
+            self.thinking_bar.desactivar()
+            self.set_status("conectado")
+            self.add_message(self.activar_jarvis() if response == "__JARVIS_ON__"
+                             else self.desactivar_jarvis(), "eter")
+            return
+
         if response == "__OPEN_VISION_SELECTOR__":
             self.thinking_bar.desactivar()
             self.set_status("conectado")
@@ -893,6 +966,7 @@ class ChatWindow(QMainWindow):
             return
 
         if response is None:
+            # La respuesta llegará después; si solo llegan avisos, la pausa se suelta en 2 min
             QTimer.singleShot(600000, self._check_thinking_timeout)
             self.input_field.setFocus()
             return
