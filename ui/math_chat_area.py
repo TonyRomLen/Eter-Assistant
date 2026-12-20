@@ -30,7 +30,7 @@ window.MathJax = {
     processEnvironments: true
   },
   options: {
-    skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'],
+    skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
     ignoreHtmlClass: 'no-mathjax'
   },
   svg: { fontCache: 'global' },
@@ -107,6 +107,47 @@ window.MathJax = {
     font-family: 'Cascadia Code', 'Consolas', monospace;
     font-size: 13px;
   }
+  .multilinea {
+    white-space: pre-wrap;
+    text-align: left;
+    font-family: 'Cascadia Code', 'Consolas', monospace;
+    font-size: 13px;
+  }
+  .codigo {
+    margin: 8px 0;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 8px;
+    overflow: hidden;
+    background: rgba(0,0,0,0.35);
+  }
+  .codigo-barra {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 10px;
+    font-size: 12px;
+    background: rgba(255,255,255,0.06);
+  }
+  .btn-copiar {
+    background: rgba(255,255,255,0.08);
+    color: inherit;
+    border: none;
+    border-radius: 5px;
+    padding: 3px 9px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn-copiar:hover { background: rgba(255,255,255,0.18); }
+  .codigo pre {
+    margin: 0;
+    padding: 10px 12px;
+    overflow-x: auto;
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+    line-height: 1.45;
+  }
+  .codigo code { background: none; padding: 0; }
   mjx-container:not([display="true"]) {
     color: __TEXT__ !important;
     display: inline !important;
@@ -159,6 +200,21 @@ window.MathJax = {
       MathJax.typesetPromise([div]).catch(err => console.warn('MathJax:', err));
     }
   };
+
+  // Botón "Copiar" de los bloques de código
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-copiar');
+    if (!btn) return;
+    const sel = window.getSelection();
+    const rango = document.createRange();
+    rango.selectNodeContents(btn.closest('.codigo').querySelector('code'));
+    sel.removeAllRanges();
+    sel.addRange(rango);
+    const ok = document.execCommand('copy');
+    sel.removeAllRanges();
+    btn.textContent = ok ? '✅ Copiado' : '❌ No se pudo';
+    setTimeout(() => { btn.textContent = '📋 Copiar'; }, 1500);
+  });
 
   window.clearChat = function () {
     const c = document.getElementById('chat-container');
@@ -350,12 +406,10 @@ class MathChatArea(QWebEngineView):
     def _on_verificacion(self, resultado):
         if resultado is True:
             self._pagina_lista = True
-            logger.info("MathChatArea: página lista, reenviando pendientes.")
-            self._re_renderizar_historial()
-            pendientes = list(self._cola_pendiente)
+            logger.info("MathChatArea: página lista.")
+            # El historial ya incluye los pendientes: reenviarlos los duplicaría
             self._cola_pendiente = []
-            for html, sender in pendientes:
-                self._enviar_js_add(html, sender)
+            self._re_renderizar_historial()
         else:
             QTimer.singleShot(200, self._verificar_listo)
 

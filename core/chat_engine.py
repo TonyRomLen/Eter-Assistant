@@ -45,6 +45,7 @@ class ChatEngine(QObject):
     signal_thinking_on = Signal()
     signal_thinking_off = Signal()
     signal_status = Signal(str)             # status ("conectado", "procesando", ...)
+    signal_modo = Signal()                  # cambió el modo de pensamiento o la charla
 
     def __init__(self, parent_window=None):
         super().__init__()
@@ -55,6 +56,7 @@ class ChatEngine(QObject):
 
         # ✅ Modo de pensamiento actual (fuente de verdad)
         self.modo_actual_cache = OllamaMode.INTELIGENTE
+        self._modo_previo = OllamaMode.INTELIGENTE  # al que se vuelve al salir de CODIGO
 
         # 1. MemoryDB PRIMERO (fuente única de verdad)
         self.db = MemoryDB()
@@ -127,8 +129,39 @@ class ChatEngine(QObject):
         """Establece el modo de pensamiento actual."""
         if modo == self.modo_actual_cache:
             return
+        if modo == OllamaMode.CODIGO:
+            self._modo_previo = self.modo_actual_cache
+            if self.modo_charla:
+                self.toggle_modo_charla(False)
         self.modo_actual_cache = modo
         logger.info(f"🎛️ Modo de pensamiento cambiado a: {modo.name}")
+        self.signal_modo.emit()
+
+    def _modo_busqueda(self) -> OllamaMode:
+        """Nivel para buscar en la web (el modo código no tiene uno propio)."""
+        modo = self.modo_actual_cache
+        return self._modo_previo if modo == OllamaMode.CODIGO else modo
+
+    def _cambiar_modo_por_texto(self, nombre):
+        if nombre == "charla":
+            if self.modo_charla:
+                return "💬 Ya estamos en modo charla."
+            return self.toggle_modo_charla(True)
+
+        if nombre in ("comandos", "salir_codigo"):
+            if self._modo_actual() == OllamaMode.CODIGO:
+                self.set_modo(self._modo_previo)
+                return "🔍 Salí del modo código. Vuelvo a buscar y resumir."
+            if nombre == "comandos" and self.modo_charla:
+                return self.toggle_modo_charla(False)
+            return "💬 Ya estamos en modo comandos."
+
+        modo = OllamaMode[nombre.upper()]
+        self.set_modo(modo)
+        if modo == OllamaMode.CODIGO:
+            return ("💻 **Modo código activado.** Responde Qwen Coder, sin buscar en la web.\n"
+                    "Pega tu código o dime qué programar. Para salir: `modo comandos`.")
+        return f"🎛️ Modo **{nombre.replace('rapido', 'rápido')}**: {ALCANCE[modo][0]} páginas por búsqueda."
 
     def get_modo(self) -> OllamaMode:
         """Devuelve el modo actual."""
@@ -181,10 +214,14 @@ class ChatEngine(QObject):
                     return ("⚠️ Ollama no está corriendo.\n\n"
                             "Inicialo con `ollama serve` en una terminal, o abre la app de Ollama.")
             self.conversation.activar()
+            if self._modo_actual() == OllamaMode.CODIGO:
+                self.set_modo(self._modo_previo)
+            self.signal_modo.emit()
             return "💬 Modo charla ACTIVADO. Ahora podemos conversar de verdad, bro."
         else:
             self.conversation.desactivar()
             self.conversation.limpiar_historial()
+            self.signal_modo.emit()
             return "💬 Modo charla DESACTIVADO. Vuelvo al modo comandos."
 
     # ============================================================
@@ -201,10 +238,21 @@ class ChatEngine(QObject):
         # ============================================================
         # COMANDOS EXPLÍCITOS (antes que cualquier frase suelta u Ollama)
         # ============================================================
+        nombre_modo = intent_router.detectar_modo(text)
+        if nombre_modo:
+            return self._cambiar_modo_por_texto(nombre_modo)
+
+        en_codigo = self._modo_actual() == OllamaMode.CODIGO
         comando = intent_router.detectar_comando(text)
-        if comando:
-            logger.info(f"🎯 Comando: {comando} ← '{text}'")
+        if comando and not (en_codigo and intent_router.es_programacion(text, comando)):
+            logger.info(f"🎯 Comando: {comando} ← '{text[:120]}'")
             return self._ejecutar_intencion(comando, text)
+
+        # En modo código todo lo demás es para Qwen: las frases sueltas de abajo
+        # ("widget", "activate", "silencio"...) aparecen a menudo al programar
+        if en_codigo:
+            self._responder_con_ollama(texto_original=text, modo=OllamaMode.CODIGO)
+            return None
 
         es_pregunta = intent_router.es_pregunta(text)
 
@@ -249,7 +297,7 @@ class ChatEngine(QObject):
 
         if not es_pregunta and any(cmd in text_lower for cmd in [
             "modo profundo desactivado", "busca normal",
-            "modo superficial", "modo rápido", "modo rapido",
+            "modo superficial",
             "búsqueda normal", "busqueda normal"
         ]):
             self.set_modo(OllamaMode.INTELIGENTE)
@@ -729,19 +777,21 @@ class ChatEngine(QObject):
 
         modo_usado = modo if modo is not None else self._modo_actual()
 
+        es_codigo = modo_usado == OllamaMode.CODIGO
         contexto_completo = contexto_extra
-        if self.context.get("tema_actual"):
+        if not es_codigo and self.context.get("tema_actual"):
             contexto_completo += f"\nTema actual: {self.context['tema_actual']}. "
-        if self.context.get("entidad_actual"):
+        if not es_codigo and self.context.get("entidad_actual"):
             contexto_completo += f"\nEntidad mencionada: {self.context['entidad_actual']}. "
 
         def _on_exito(respuesta):
-            if latex_engine.es_texto_cientifico(respuesta):
+            if not es_codigo and latex_engine.es_texto_cientifico(respuesta):
                 respuesta = latex_engine.convertir_a_latex(respuesta)
             self._enviar_al_chat(respuesta, "eter")
             self._desactivar_thinking()
 
-            if self.voice_engine is not None:
+            # En modo código la lee ChatWindow, sin los bloques de código
+            if self.voice_engine is not None and not es_codigo:
                 try:
                     if self.voice_engine.is_listening():
                         self.voice_engine.leer_respuesta(respuesta)
@@ -836,7 +886,7 @@ class ChatEngine(QObject):
         if motor:
             return self.web_search.search(query, engine=motor)
 
-        modo = self._modo_actual()
+        modo = self._modo_busqueda()
         # La búsqueda es un tema nuevo: no arrastrar el contexto anterior
         self.context["entidad_actual"] = None
         self.context["tema_actual"] = None
@@ -905,6 +955,7 @@ class ChatEngine(QObject):
                     "(úsalos como fuente de verdad, no inventes):\n"
                     f"-----\n{info}\n-----"
                 ),
+                modo=self._modo_busqueda(),
                 respaldo=info,
             )
 
@@ -1064,7 +1115,8 @@ class ChatEngine(QObject):
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo
 💬 **Charla con Ollama:** `modo charla` / `modo comandos`
 🎤 **Voz:** `activa la escucha` / `deja de escuchar`
-🌊 **Modo profundo:** `modo profundo` (búsqueda en 15 páginas)
+💻 **Código con Qwen:** `modo código` / `modo comandos` para salir
+🎛️ **Nivel de búsqueda:** `modo rápido` (3 páginas) / `modo inteligente` (6) / `modo profundo` (15+)
 🔊 **Volumen:** `subir volumen` / `bajar volumen` / `volumen 50`
 ▶️ **YouTube:** `reproduce [música]`
 🎭 **Ventanas:** `ventanas` / `plantillas`

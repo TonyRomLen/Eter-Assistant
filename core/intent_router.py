@@ -128,6 +128,41 @@ _SALUDO = re.compile(
     r"(?:[\s,]+(?:eter|bro|amigo))?")
 
 
+_MODO = re.compile(
+    r"(?:(?:activa|activar|pon|ponte en|pasa a|cambia a|cambiar a|usa|entra en|entra a|vuelve a)(?: el| al)? )?"
+    r"modo (rapido|inteligente|normal|profundo|codigo|programador|programacion|charla|comandos)"
+    r"(?: activado)?")
+_SALIR_CODIGO = re.compile(
+    r"(?:sal|salte|salir|quita|quitar|desactiva|desactivar|apaga)(?: del?| el)? modo codigo"
+    r"|modo codigo desactivado")
+_PROGRAMACION = re.compile(
+    r"[{}()\[\]=<>;]|\b(?:codigo|funcion(?:es)?|clases?|metodos?|variables?|error(?:es)?|bugs?|"
+    r"programas?|algoritmos?|python|javascript|typescript|java|html|css|sql|php|arduino|react|"
+    r"div|boton(?:es)?|bucles?|arrays?|arreglos?|listas?|strings?|diccionarios?|regex)\b")
+
+
+def detectar_modo(texto: str):
+    """'activa el modo código' -> 'codigo'. Solo si el mensaje es únicamente eso."""
+    t = normalizar(limpiar(texto))
+    if _SALIR_CODIGO.fullmatch(t):
+        return "salir_codigo"
+    m = _MODO.fullmatch(t)
+    if not m:
+        return None
+    return {"normal": "inteligente", "programador": "codigo",
+            "programacion": "codigo"}.get(m.group(1), m.group(1))
+
+
+def es_programacion(texto: str, comando: str) -> bool:
+    """En modo código: ¿el mensaje habla de código aunque parezca un comando?"""
+    if "\n" in texto.strip():
+        return True
+    t = normalizar(limpiar(texto))
+    if comando == "buscar_archivos" or re.search(rf"{_WEB}|\ben (?:{MOTORES})\b|https?://", t):
+        return False
+    return bool(_PROGRAMACION.search(t))
+
+
 def es_pregunta(texto: str) -> bool:
     return bool(_PREGUNTA.match(normalizar(limpiar(texto))))
 

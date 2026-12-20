@@ -10,7 +10,7 @@ import glob
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLineEdit, QPushButton, QLabel, QMenu,
+    QPushButton, QLabel, QMenu,
     QFrame, QApplication, QComboBox
 )
 from PySide6.QtCore import Qt, QTimer, Slot, QUrl, QPoint
@@ -28,6 +28,8 @@ except ImportError:
     from core.ollama_service import OllamaMode
 
 from core.voice_engine import VoiceEngine
+from ui.formato import texto_a_html, texto_para_voz, usuario_a_html
+from ui.input_box import InputBox
 from ui.math_chat_area import MathChatArea
 from ui.game_window import GameWindow
 from ui.vision_window_selector import VisionWindowSelector
@@ -245,6 +247,8 @@ class ChatWindow(QMainWindow):
             "¡Hola! Soy **Éter**, tu asistente personal.\n\n"
             "💬 **Modo Charla:**\n"
             "• Pulsa 💬 para conversar libremente (Ollama)\n\n"
+            "💻 **Modo Código:**\n"
+            "• Escribe `modo código` para programar con Qwen Coder\n\n"
             "🔮 **Presencia:**\n"
             "• Pulsa 🔮 o escribe `jarvis` / `despierta`\n\n"
             "🎮 **Minijuego:**\n"
@@ -343,7 +347,7 @@ class ChatWindow(QMainWindow):
         # ==================== INPUT ====================
         self.input_frame = QFrame()
         self.input_frame.setObjectName("inputArea")
-        self.input_frame.setFixedHeight(64)
+        self.input_frame.setMinimumHeight(64)
 
         input_layout = QHBoxLayout(self.input_frame)
         input_layout.setContentsMargins(12, 8, 12, 8)
@@ -377,11 +381,11 @@ class ChatWindow(QMainWindow):
         self._crear_menu_sistema()
 
         # --- Input ---
-        self.input_field = QLineEdit()
+        self.input_field = InputBox()
         self.input_field.setObjectName("inputField")
-        self.input_field.setPlaceholderText("Escribe tu mensaje... (Ctrl+Enter)")
+        self.input_field.setPlaceholderText("Escribe tu mensaje...")
         self.input_field.setStyleSheet("""
-            QLineEdit#inputField { border-radius: 10px; padding: 10px 14px; font-size: 14px; }
+            QPlainTextEdit#inputField { border-radius: 10px; padding: 10px 14px; font-size: 14px; }
         """)
 
         # --- Botón Juegos ---
@@ -433,9 +437,15 @@ class ChatWindow(QMainWindow):
         self.act_profundo.setCheckable(True)
         self.act_profundo.triggered.connect(lambda: self._cambiar_modo(OllamaMode.PROFUNDO))
 
+        self.act_codigo = QAction("💻  Código (Qwen)", self)
+        self.act_codigo.setCheckable(True)
+        self.act_codigo.triggered.connect(lambda: self._cambiar_modo(OllamaMode.CODIGO))
+
         menu.addAction(self.act_rapido)
         menu.addAction(self.act_inteligente)
         menu.addAction(self.act_profundo)
+        menu.addSeparator()
+        menu.addAction(self.act_codigo)
 
         self.btn_modos.setMenu(menu)
 
@@ -587,29 +597,37 @@ class ChatWindow(QMainWindow):
     # ============================================================
     def _cambiar_modo(self, modo: OllamaMode):
         self.chat_engine.set_modo(modo)
-
-        # Actualizar checks del menú
-        self.act_rapido.setChecked(modo == OllamaMode.RAPIDO)
-        self.act_inteligente.setChecked(modo == OllamaMode.INTELIGENTE)
-        self.act_profundo.setChecked(modo == OllamaMode.PROFUNDO)
-
-        # Actualizar texto del botón
-        iconos = {
-            OllamaMode.RAPIDO: "🟢",
-            OllamaMode.INTELIGENTE: "🟡",
-            OllamaMode.PROFUNDO: "🔴",
-        }
-        icono = iconos.get(modo, "🔮")
-        self.btn_modos.setText(f"{icono} Modos ▾")
+        self._sincronizar_modo()
 
         # Avisar en el chat
         nombres = {
             OllamaMode.RAPIDO: ("Rápido", "3 páginas, respuesta corta"),
             OllamaMode.INTELIGENTE: ("Inteligente", "6 páginas"),
             OllamaMode.PROFUNDO: ("Profundo", "mínimo 15 páginas"),
+            OllamaMode.CODIGO: ("Código", "responde Qwen Coder, sin buscar en la web"),
         }
         nombre, desc = nombres.get(modo, ("Desconocido", ""))
         self.add_message(f"🎛️ Modo cambiado a: **{nombre}** ({desc})", "system")
+
+    @Slot()
+    def _sincronizar_modo(self):
+        """Refleja en los menús el modo actual, venga de un clic o de un comando."""
+        modo = self.chat_engine.get_modo()
+        self.act_rapido.setChecked(modo == OllamaMode.RAPIDO)
+        self.act_inteligente.setChecked(modo == OllamaMode.INTELIGENTE)
+        self.act_profundo.setChecked(modo == OllamaMode.PROFUNDO)
+        self.act_codigo.setChecked(modo == OllamaMode.CODIGO)
+        self.act_charla_menu.setChecked(self.chat_engine.modo_charla)
+
+        # Actualizar texto del botón
+        iconos = {
+            OllamaMode.RAPIDO: "🟢",
+            OllamaMode.INTELIGENTE: "🟡",
+            OllamaMode.PROFUNDO: "🔴",
+            OllamaMode.CODIGO: "💻",
+        }
+        icono = iconos.get(modo, "🔮")
+        self.btn_modos.setText(f"{icono} Modos ▾")
 
     def _toggle_presencia(self):
         if not self.presence_widget:
@@ -642,6 +660,7 @@ class ChatWindow(QMainWindow):
 
     def _limpiar_chat(self):
         self.chat_area.clear_chat()
+        self.chat_engine.conversation.limpiar_historial_codigo()
         self.add_message("🔄 Chat limpiado.", "system")
 
     # ============================================================
@@ -653,6 +672,7 @@ class ChatWindow(QMainWindow):
         # La barra se crea después que ChatEngine, por eso se conecta aquí
         self.chat_engine.signal_thinking_on.connect(self.thinking_bar.activar)
         self.chat_engine.signal_thinking_off.connect(self.thinking_bar.desactivar)
+        self.chat_engine.signal_modo.connect(self._sincronizar_modo)
 
     def apply_theme(self, theme_key):
         if theme_key not in self.THEMES:
@@ -686,7 +706,7 @@ class ChatWindow(QMainWindow):
             }}
         """)
         self.input_field.setStyleSheet(f"""
-            QLineEdit#inputField {{
+            QPlainTextEdit#inputField {{
                 background-color: {theme["input_bg"]};
                 border: 1px solid {theme["input_border"]};
                 border-radius: 10px;
@@ -694,8 +714,8 @@ class ChatWindow(QMainWindow):
                 color: {theme["text"]};
                 font-size: 14px;
             }}
-            QLineEdit#inputField:focus {{ border-color: {theme["accent"]}; }}
-            QLineEdit#inputField::placeholder {{
+            QPlainTextEdit#inputField:focus {{ border-color: {theme["accent"]}; }}
+            QPlainTextEdit#inputField::placeholder {{
                 color: {theme["text_secondary"]};
                 font-style: italic;
             }}
@@ -726,23 +746,16 @@ class ChatWindow(QMainWindow):
 
         logger.info(f"Tema aplicado: {theme['name']}")
 
-    def _preparar_html(self, text):
-        html = text
-        html = html.replace("\n", "<br>")
-        html = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', html)
-        html = re.sub(r'`([^`]+)`', r'<code>\1</code>', html)
-        return html
-
     @Slot(str, str)
     def add_message(self, text, sender):
-        html = self._preparar_html(text)
+        html = usuario_a_html(text) if sender == "user" else texto_a_html(text)
         self.chat_area.add_message(html, sender)
         self.chat_engine.add_to_history(text, sender)
 
         if sender == "eter":
             if not self.chat_engine.modo_charla and self.voice_engine.is_listening():
                 if "Déjame pensar" not in text and "Estoy pensando" not in text:
-                    self.voice_engine.leer_respuesta(text)
+                    self.voice_engine.leer_respuesta(texto_para_voz(text))
                     logger.info("🔊 [TTS] Leyendo respuesta de Éter en voz alta.")
 
     @Slot(str)
@@ -835,6 +848,7 @@ class ChatWindow(QMainWindow):
 
         if response == "__CLEAR__":
             self.chat_area.clear_chat()
+            self.chat_engine.conversation.limpiar_historial_codigo()
             self.set_status("conectado")
             self.thinking_bar.desactivar()
             self.input_field.setFocus()

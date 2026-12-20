@@ -20,6 +20,10 @@ from core.ollama_service import (
 from utils.logger import logger
 
 
+# Caracteres de historial que caben en el contexto del modo código
+MAX_HISTORIAL_CODIGO = 12000
+
+
 class ConversationEngine:
     """
     Motor de conversación con Ollama.
@@ -29,6 +33,7 @@ class ConversationEngine:
     def __init__(self, personality_engine=None):
         self.personality = personality_engine
         self.historial = deque(maxlen=20)
+        self.historial_codigo = deque(maxlen=12)  # aparte, para no mezclar con la charla
         self.modo_actual = OllamaMode.INTELIGENTE  # por defecto
 
         self.ollama_disponible = ollama_service.check_disponible()
@@ -76,6 +81,19 @@ Tuteas siempre. Tienes un tic verbal: "Mira bro" (úsalo ocasionalmente).
 Respondes CORTO (1-2 frases máximo). Sin rodeos.
 Si no sabes algo, lo dices. No inventes.
 Hora: {datetime.now().strftime("%H:%M")}"""
+
+        if modo == OllamaMode.CODIGO:
+            return """Eres Éter en modo código: un programador experto que ayuda a su usuario en español.
+Tuteas siempre. Vas directo al grano, sin relleno.
+
+Reglas:
+- Escribe código completo y que funcione, con los imports necesarios. No dejes partes como "aquí va tu código".
+- Pon TODO el código en bloques de Markdown con su lenguaje (```python, ```html, ```sql...).
+- Si el usuario pega código, encuentra el problema, di la causa en una o dos frases y da la versión corregida.
+- Conserva el estilo y los nombres del código que te den. Cambia solo lo necesario.
+- Después del código explica lo importante en pocas líneas.
+- Usa solo funciones y librerías que existen. Si no estás seguro de algo, dilo.
+- Si no mencionan lenguaje, usa Python. El usuario trabaja en Windows."""
 
         if modo == OllamaMode.VISION:
             return """Eres Éter, un asistente personal con personalidad sarcástica y directa.
@@ -193,10 +211,12 @@ No inventes datos. Si no sabes, lo dices.
         modo_usado = modo if modo is not None else self.modo_actual
 
         # No guardar en historial si es modo VISION o RAPIDO
-        guardar_final = guardar_en_historial and modo_usado in (OllamaMode.INTELIGENTE, OllamaMode.PROFUNDO)
+        guardar_final = guardar_en_historial and modo_usado in (
+            OllamaMode.INTELIGENTE, OllamaMode.PROFUNDO, OllamaMode.CODIGO)
+        historial = self.historial_codigo if modo_usado == OllamaMode.CODIGO else self.historial
 
         if guardar_final:
-            self.historial.append({
+            historial.append({
                 "role": "user",
                 "content": texto_usuario
             })
@@ -206,7 +226,7 @@ No inventes datos. Si no sabes, lo dices.
         def _on_exito_wrapper(respuesta):
             logger.info(f"🔔 [DIAG] _on_exito_wrapper recibió respuesta ({len(respuesta)} chars)")
             if guardar_final:
-                self.historial.append({
+                historial.append({
                     "role": "assistant",
                     "content": respuesta
                 })
@@ -223,14 +243,20 @@ No inventes datos. Si no sabes, lo dices.
                 logger.warning(f"🔔 [DIAG] NO hay callback_exito registrado")
 
         def _on_error_wrapper(err):
-            if guardar_final and self.historial:
-                if self.historial[-1].get("role") == "user":
-                    self.historial.pop()
+            if guardar_final and historial:
+                if historial[-1].get("role") == "user":
+                    historial.pop()
             if callback_error:
                 try:
                     callback_error(err)
                 except Exception as e:
                     logger.error(f"Error en callback_error: {e}")
+
+        # Sin el último mensaje: OllamaService ya lo agrega como prompt
+        previos = list(historial)[:-1] if guardar_final else []
+        if modo_usado == OllamaMode.CODIGO:
+            while previos and sum(len(m["content"]) for m in previos) > MAX_HISTORIAL_CODIGO:
+                previos.pop(0)
 
         ollama_service.encolar(
             prompt=texto_usuario,
@@ -240,8 +266,7 @@ No inventes datos. Si no sabes, lo dices.
             modo=modo_usado,
             system_prompt=system_prompt,
             contexto_extra=contexto_extra,
-            # Sin el último mensaje: OllamaService ya lo agrega como prompt
-            historial=list(self.historial)[:-1] if guardar_final else [],
+            historial=previos,
             etiqueta=etiqueta or f"conv_{len(self.historial)}",
         )
 
@@ -251,6 +276,9 @@ No inventes datos. Si no sabes, lo dices.
     def limpiar_historial(self):
         self.historial.clear()
         logger.info("Historial de conversación limpiado")
+
+    def limpiar_historial_codigo(self):
+        self.historial_codigo.clear()
 
     def activar(self):
         logger.info("ConversationEngine activado")

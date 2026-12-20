@@ -36,6 +36,7 @@ class OllamaMode(IntEnum):
     INTELIGENTE = 1   # Búsqueda normal (6 pág), personalidad completa
     PROFUNDO = 2      # Búsqueda extensa (15+ pág), análisis completo
     VISION = 3        # Para interpretar descripciones de pantalla
+    CODIGO = 4        # Programación con Qwen Coder, sin búsqueda
 
 
 # Configuración por modo
@@ -73,6 +74,17 @@ MODE_CONFIG = {
         "temperature": 0.7,
         "top_p": 0.9,
         "incluir_historial": False,
+        "personalidad_completa": False,
+        "sistema_prompt_largo": False,
+    },
+    OllamaMode.CODIGO: {
+        "modelo": "qwen2.5-coder:7b",
+        "timeout": 240,
+        "num_predict": 3000,
+        "num_ctx": 8192,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "incluir_historial": True,
         "personalidad_completa": False,
         "sistema_prompt_largo": False,
     },
@@ -308,24 +320,33 @@ class OllamaService:
 
         mensajes.append({"role": "user", "content": request.prompt})
 
+        modelo = cfg.get("modelo", self.MODELO)
+        opciones = {
+            "temperature": cfg["temperature"],
+            "top_p": cfg["top_p"],
+            "num_predict": cfg["num_predict"],
+        }
+        if "num_ctx" in cfg:
+            opciones["num_ctx"] = cfg["num_ctx"]
+
         try:
             t0 = time.time()
             r = requests.post(
                 self.OLLAMA_URL,
                 json={
-                    "model": self.MODELO,
+                    "model": modelo,
                     "messages": mensajes,
                     "stream": False,
-                    "options": {
-                        "temperature": cfg["temperature"],
-                        "top_p": cfg["top_p"],
-                        "num_predict": cfg["num_predict"],
-                    }
+                    "options": opciones,
                 },
                 timeout=cfg["timeout"]
             )
             dt = time.time() - t0
 
+            if r.status_code == 404:
+                request.callback_error(
+                    f"Falta el modelo {modelo}. Instálalo con `ollama pull {modelo}`.")
+                return
             if r.status_code != 200:
                 logger.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")
                 request.callback_error(f"Ollama respondió con error {r.status_code}")
@@ -337,6 +358,11 @@ class OllamaService:
             if not respuesta:
                 request.callback_error("Ollama devolvió una respuesta vacía.")
                 return
+
+            if request.modo == OllamaMode.CODIGO and data.get("done_reason") == "length":
+                if respuesta.count("```") % 2:
+                    respuesta += "\n```"
+                respuesta += "\n✂️ Se cortó por lo largo. Escribe `continúa` y sigo."
 
             logger.info(
                 f"✅ Ollama respondió [id={request.request_id}] "
