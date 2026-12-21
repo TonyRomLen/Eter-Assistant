@@ -204,9 +204,9 @@ def _idioma_ocr():
     return _idioma
 
 
-def leer_texto(frame, bordes):
+def leer_texto(frame, bordes, con_caja=False):
     """
-    Renglones de texto: [(texto, centro_x, centro_y)].
+    Renglones de texto: [(texto, centro_x, centro_y)], o con con_caja también (x, y, w, h).
 
     Las figuras con tamaño de letra se juntan en renglones; cada renglón se recorta,
     se pasa a blanco y negro con su propio umbral (Otsu) y se lee. Para no abrir
@@ -240,7 +240,7 @@ def leer_texto(frame, bordes):
         if fondo + tira.shape[0] > 30000:   # tope de alto de Tesseract
             break
         tiras.append((fondo, tira))
-        origen.append((fondo, fondo + tira.shape[0], x + w // 2, y + h // 2))
+        origen.append((fondo, fondo + tira.shape[0], x + w // 2, y + h // 2, (x, y, w, h)))
         fondo += tira.shape[0] + 24
     if not tiras:
         return []
@@ -258,14 +258,14 @@ def leer_texto(frame, bordes):
     for i, palabra in enumerate(d["text"]):
         if palabra.strip() and float(d["conf"][i]) >= 50:
             centro = d["top"][i] + d["height"][i] / 2
-            n = next((n for n, (y1, y2, _, _) in enumerate(origen) if y1 - 8 <= centro <= y2 + 8), None)
+            n = next((n for n, (y1, y2, *_) in enumerate(origen) if y1 - 8 <= centro <= y2 + 8), None)
             if n is not None:
                 palabras.setdefault(n, []).append((d["line_num"][i], d["left"][i], palabra))
     salida = []
     for n, lista in palabras.items():
         texto = " ".join(p for _, _, p in sorted(lista))
         if sum(c.isalnum() for c in texto) >= 2:
-            salida.append((texto, origen[n][2], origen[n][3]))
+            salida.append((texto, origen[n][2], origen[n][3]) + ((origen[n][4],) if con_caja else ()))
     return sorted(salida, key=lambda t: (t[2] // 12, t[1]))
 
 

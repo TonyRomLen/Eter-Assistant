@@ -33,6 +33,7 @@ from ui.input_box import InputBox
 from ui.math_chat_area import MathChatArea
 from ui.game_window import GameWindow
 from ui.vision_window_selector import VisionWindowSelector
+from ui.jarvis_widget import JarvisWidget
 from utils.logger import logger
 
 
@@ -232,7 +233,11 @@ class ChatWindow(QMainWindow):
         self.chat_engine.voice_engine = self.voice_engine
         self.voice_engine.texto_reconocido.connect(self._procesar_texto_de_voz)
 
-        self.presence_widget = None
+        self.jarvis_widget = JarvisWidget(chat_window=self)
+        self.voice_engine.estado.connect(self.jarvis_widget.set_voz)
+        self.voice_engine.interrumpido.connect(lambda: self.jarvis_widget.mostrar_mensaje("🔇 Me callo."))
+        self.chat_engine.signal_estado.connect(
+            lambda estado: self.jarvis_widget.set_actuando(estado == "actuando"))
         self.btn_modos = None
         self.btn_modulos = None
         self.btn_sistema = None
@@ -249,8 +254,8 @@ class ChatWindow(QMainWindow):
             "• Pulsa 💬 para conversar libremente (Ollama)\n\n"
             "💻 **Modo Código:**\n"
             "• Escribe `modo código` para programar con Qwen Coder\n\n"
-            "🔮 **Presencia:**\n"
-            "• Pulsa 🔮 o escribe `jarvis` / `despierta`\n\n"
+            "🔮 **Modo JARVIS:**\n"
+            "• Escribe o di `modo jarvis`: te escucho, platicamos y te ayudo con la pantalla\n\n"
             "🎮 **Minijuego:**\n"
             "• Pulsa 🎮 o escribe `jugar mario`\n\n"
             "🔬 **Visión Computacional:**\n"
@@ -475,9 +480,6 @@ class ChatWindow(QMainWindow):
         act_jarvis.triggered.connect(lambda checked: self.add_message(
             self.activar_jarvis() if checked else self.desactivar_jarvis(), "system"))
         menu.addAction(act_jarvis)
-        act_presencia = QAction("✨  Mostrar presencia", self)
-        act_presencia.triggered.connect(self._toggle_presencia)
-        menu.addAction(act_presencia)
 
         menu.addSeparator()
         for texto, accion in (
@@ -684,17 +686,6 @@ class ChatWindow(QMainWindow):
             if aviso:
                 self.add_message(aviso, "system")
 
-    def _toggle_presencia(self):
-        if not self.presence_widget:
-            self.add_message("❌ PresenceWidget no conectado. Revisa main.py", "system")
-            return
-        if self.presence_widget.is_visible:
-            self.presence_widget.hide_presence()
-            self.add_message("🔮 Presencia **oculta**", "system")
-        else:
-            self.presence_widget.show_presence("¿Cómo puedo ayudarte?")
-            self.add_message("🔮 Presencia **activada**", "system")
-
     # ============================================================
     # MODO JARVIS: chat minimizado, escucha + charla + vigilancia de pantalla
     # ============================================================
@@ -718,10 +709,11 @@ class ChatWindow(QMainWindow):
         if vigilancia is not True:
             partes.append(vigilancia)
         self.jarvis_activo = True
-        if self.presence_widget:
-            self.presence_widget.show_presence("Modo JARVIS. Te escucho.")
+        self.jarvis_widget.set_voz(self.voice_engine.estado_actual())
+        self.jarvis_widget.mostrar_mensaje("Te escucho. «Éter ayudante» para comandos, «adiós jarvis» para salir.")
+        self.jarvis_widget.mostrar()
         QTimer.singleShot(400, self.showMinimized)
-        return "\n\n".join(["🔮 **Modo JARVIS activado.** Te escucho y platicamos. Veo la pantalla solo si me lo "
+        return "\n\n".join(["🔮 **Modo JARVIS activado.** Te escucho y platicamos; di «Éter ayudante» para que solo haga lo que le pides. Veo la pantalla solo si me lo "
                              "pides (`describe mi pantalla`) o si cambia más del 95 %. Para salir: `adiós jarvis`."]
                             + partes)
 
@@ -736,8 +728,7 @@ class ChatWindow(QMainWindow):
             self.act_charla_menu.setChecked(False)
         if not antes["voz"]:
             self.voice_engine.stop()
-        if self.presence_widget:
-            self.presence_widget.hide_presence()
+        self.jarvis_widget.hide()
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -865,16 +856,14 @@ class ChatWindow(QMainWindow):
                 logger.info("🔊 [TTS] Leyendo respuesta de Éter en voz alta.")
                 # Mientras habla no escucha; al terminar vuelve sola
                 self.voice_engine.reanudar_escucha()
-            if self.jarvis_activo and self.presence_widget:
-                resumen = texto_para_voz(text).strip()
-                self.presence_widget.show_presence(resumen[:140] + ("…" if len(resumen) > 140 else ""))
+            if self.jarvis_activo:
+                self.jarvis_widget.mostrar_mensaje(texto_para_voz(text))
 
     @Slot(str)
     def _procesar_texto_de_voz(self, text):
         logger.info(f"🎤 [VOZ → Input] '{text}'")
-        if self.jarvis_activo and self.presence_widget:
-            self.presence_widget.show_presence(f"🎤 {text}")
-            self.presence_widget.actualizar_estado("thinking")
+        if self.jarvis_activo:
+            self.jarvis_widget.mostrar_mensaje(f"🎤 {text}")
         self.input_field.setText(text)
         QTimer.singleShot(120, self.send_message)
 
@@ -919,10 +908,6 @@ class ChatWindow(QMainWindow):
         dialog = SettingsDialog(voice_engine=self.voice_engine, parent=self)
         dialog.exec()
 
-    def conectar_presence(self, presence_widget):
-        self.presence_widget = presence_widget
-        logger.info("✅ PresenceWidget conectado al ChatWindow")
-
     def _check_thinking_timeout(self):
         if self.thinking_bar.activo:
             logger.warning("Timeout de pensamiento: desactivando barra de seguridad.")
@@ -943,8 +928,6 @@ class ChatWindow(QMainWindow):
         self.set_status("procesando")
         self.thinking_bar.activar()
 
-        if self.presence_widget:
-            self.presence_widget.actualizar_estado("thinking", "Pensando...")
 
         response = self.chat_engine.process_command(text)
 
@@ -996,8 +979,6 @@ class ChatWindow(QMainWindow):
         self.thinking_bar.desactivar()
         self.add_message(response, "eter")
         self.set_status("conectado")
-        if self.presence_widget:
-            self.presence_widget.actualizar_estado("idle", "Listo cuando quieras.")
         self.input_field.setFocus()
 
     @Slot(str)

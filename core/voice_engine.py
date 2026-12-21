@@ -1,269 +1,391 @@
 """
-Motor de Voz de Eter
-Reconocimiento de voz en tiempo real con emision de texto (senal Qt).
-TTS: edge-tts (voces neuronales de Microsoft Edge, mas organicas).
+Motor de voz de Éter, 100 % local.
+
+- Oír: el micrófono se graba con SpeechRecognition (solo la detección de voz) y
+  Whisper (faster-whisper, en la CPU) lo pasa a texto. Nada sale de la PC.
+- Hablar: Piper genera la voz y sounddevice la reproduce; se puede cortar.
+- Mientras habla sigue oyendo, pero solo para "Éter, para" / "cállate" / "silencio".
 """
 
+import difflib
+import os
+import re
 import threading
 import time
-import re
-import os
-import tempfile
-import subprocess
-import asyncio
-import speech_recognition as sr
+import unicodedata
 
+import numpy as np
+import speech_recognition as sr
 from PySide6.QtCore import QObject, Signal
 
 from utils.logger import logger
 
 try:
-    import edge_tts
-    HAS_EDGE_TTS = True
+    import sounddevice as sd
+    HAS_SD = True
 except ImportError:
-    HAS_EDGE_TTS = False
-    logger.warning("edge-tts no instalado. Ejecuta: pip install edge-tts")
+    HAS_SD = False
+
+try:
+    from piper_tts import PiperVoice, SynthesisConfig
+    HAS_PIPER = True
+except ImportError:
+    try:
+        from piper import PiperVoice, SynthesisConfig
+        HAS_PIPER = True
+    except ImportError:
+        HAS_PIPER = False
+
+try:
+    from faster_whisper import WhisperModel
+    HAS_WHISPER = True
+except ImportError:
+    HAS_WHISPER = False
 
 try:
     import pyttsx3
     HAS_PYTTSX3 = True
 except ImportError:
     HAS_PYTTSX3 = False
-    logger.warning("pyttsx3 no instalado. El fallback de TTS no funcionara.")
+
+RUTA_VOZ = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "voz")
+MODELO_WHISPER = os.path.join(RUTA_VOZ, "whisper-small")
+VOZ_DEFECTO = "es_MX-claude-high"
+PAUSA_MAXIMA = 120.0                # segundos sin respuesta antes de volver a escuchar
+
+# "Éter, para", "cállate", "silencio"... (Whisper a veces escribe "Ether")
+_NOMBRE = r"(?:oye )?(?:eter|ether|heter|eder|ete)"
+_PARA = re.compile(
+    rf"(?:{_NOMBRE} )?(?:detente|callate|silencio|basta|ya basta|stop|shh+)(?: ya)?"
+    rf"|{_NOMBRE} (?:para|alto|deten|calla)(?: ya| de hablar)?|para de hablar|deja de hablar"
+)
+# "Éter, busca..." dicho mientras habla: lo interrumpe y se atiende
+_LLAMADO = re.compile(rf"{_NOMBRE}\b.+")
+# Pistas para Whisper y órdenes cortas que se corrigen si se oyeron casi iguales
+PISTAS = ("Éter, Jarvis, modo ayudante, modo charla, tema actual, archivo local, dale clic, "
+          "volumen, ventanas, pantalla, modelos")
+ORDENES = (
+    "modo jarvis", "adios jarvis", "eter ayudante", "modo ayudante", "modo charla", "modo comandos",
+    "tema actual", "nuevo tema", "modelos", "ventanas", "plantillas", "describe mi pantalla",
+    "sube el volumen", "baja el volumen", "silenciar", "deja de escuchar", "ayuda", "limpiar chat",
+)
+_JARVIS = re.compile(r"\b(?:hardis|hardys|jardys|jardis|jarbis|yarvis|harvis|jarvi|garvis|charvis|jarviz)\b")
+# Lo que Whisper "oye" en el silencio o el ruido
+_ALUCINACIONES = re.compile(
+    r"(?:gracias(?: por ver(?: el video)?)?|suscribete.*|subtitulos .*|amara\.org.*|musica|"
+    r"eter|eter jarvis ayudante|\.+|)"
+)
 
 
-PAUSA_MAXIMA = 120.0                # segundos
+def _normalizar(texto):
+    texto = unicodedata.normalize("NFD", texto.lower())
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s.]", " ", texto)).strip(" .")
+
+
+def corregir(texto):
+    """'modo Hardis' -> 'modo jarvis', 'ema actual' -> 'tema actual'. Lo demás, igual."""
+    norm = _normalizar(texto)
+    arreglado = _JARVIS.sub("jarvis", norm)
+    if len(arreglado.split()) <= 4:
+        parecida = difflib.get_close_matches(arreglado, ORDENES, n=1, cutoff=0.8)
+        if parecida:
+            return parecida[0]
+    return arreglado if arreglado != norm else texto
+
+
+def es_orden_de_parar(texto):
+    return bool(_PARA.fullmatch(_normalizar(texto)))
+
+
+def voces_instaladas():
+    """Nombres de las voces de Piper que hay en data/voz."""
+    if not os.path.isdir(RUTA_VOZ):
+        return []
+    return sorted(f[:-5] for f in os.listdir(RUTA_VOZ) if f.endswith(".onnx"))
 
 
 class VoiceEngine(QObject):
-    """Motor de voz simplificado: solo escucha, emite texto y lee."""
+    """Escucha, emite lo que oyó y lee las respuestas en voz alta."""
 
     texto_reconocido = Signal(str)
-
-    VOZ_EDGE = "es-MX-DaliaNeural"
-    VELOCIDAD_EDGE = "+15%"
+    estado = Signal(str)        # "escuchando", "entendiendo", "hablando", "apagado"
+    interrumpido = Signal()     # le dijeron "Éter, para"
 
     def __init__(self, chat_engine=None, chat_window=None):
         super().__init__()
-
         self.chat_engine = chat_engine
         self.chat_window = chat_window
-        self.recognizer = sr.Recognizer()
-        self.microphone = sr.Microphone()
 
+        self.recognizer = sr.Recognizer()
+        self.microphone = sr.Microphone(sample_rate=16000)
         self.recognizer.pause_threshold = 0.8
         self.recognizer.non_speaking_duration = 0.5
         self.recognizer.energy_threshold = 300
         self.recognizer.dynamic_energy_threshold = True
+        self._umbral_base = 300
+
+        self.VOZ = VOZ_DEFECTO
+        self.VELOCIDAD = "+15%"
+        self._cargar_preferencias()
 
         self._is_listening = False
         self._processing = False
         self._speaking = False
-        self._pausada_desde = 0.0        # para no quedarse pausada para siempre
+        self._pausada_desde = 0.0
         self._lock = threading.Lock()
-
         self.thread = None
+
+        self._whisper = None
+        self._piper = {}                # nombre -> PiperVoice
         self._tts_thread = None
         self._tts_stop_event = None
-        self._tts_process = None
-        self._tts_tmp_path = None
+        self._estado = "apagado"
+        self._ultimo_dicho = ""
 
-        self._tts_voice_id = None
-        if HAS_PYTTSX3:
-            self._init_pyttsx3()
+        logger.info(f"VoiceEngine local: whisper={HAS_WHISPER}, piper={HAS_PIPER}, voz={self.VOZ}")
 
-        # Cargar preferencias guardadas
-        self._cargar_preferencias()
-
-        if HAS_EDGE_TTS:
-            logger.info(f"TTS principal: edge-tts (voz: {self.VOZ_EDGE})")
-        else:
-            logger.warning("edge-tts no disponible, usando pyttsx3 como TTS principal")
-
-        logger.info("VoiceEngine inicializado")
-
+    # ============================================================
+    # PREFERENCIAS
+    # ============================================================
     def _cargar_preferencias(self):
-        """Carga voz y velocidad guardadas en SQLite."""
         try:
             from modules.memory_db import MemoryDB
             db = MemoryDB()
-            voz_guardada = db.obtener_contexto("tts_voz")
-            vel_guardada = db.obtener_contexto("tts_velocidad")
-            if voz_guardada:
-                self.VOZ_EDGE = voz_guardada
-            if vel_guardada:
-                self.VELOCIDAD_EDGE = vel_guardada
-            logger.info(f"Voz cargada: {self.VOZ_EDGE}, velocidad: {self.VELOCIDAD_EDGE}")
+            voz, vel = db.obtener_contexto("tts_voz"), db.obtener_contexto("tts_velocidad")
+            if voz and voz in voces_instaladas():       # las de edge-tts ya no aplican
+                self.VOZ = voz
+            if vel:
+                self.VELOCIDAD = vel
         except Exception as e:
             logger.warning(f"No se pudieron cargar preferencias de voz: {e}")
 
-    def _init_pyttsx3(self):
+    def _emitir(self, estado):
+        if estado != self._estado:
+            self._estado = estado
+            self.estado.emit(estado)
+
+    def estado_actual(self):
+        return self._estado
+
+    # ============================================================
+    # HABLAR (Piper)
+    # ============================================================
+    def _voz_piper(self, nombre):
+        if nombre not in self._piper:
+            ruta = os.path.join(RUTA_VOZ, nombre + ".onnx")
+            if not os.path.exists(ruta):
+                ruta = os.path.join(RUTA_VOZ, VOZ_DEFECTO + ".onnx")
+            self._piper[nombre] = PiperVoice.load(ruta)
+        return self._piper[nombre]
+
+    def _factor_velocidad(self):
         try:
-            engine = pyttsx3.init()
-            voices = engine.getProperty('voices')
-            for voice in voices:
-                name_lower = voice.name.lower()
-                id_lower = voice.id.lower()
-                if ('spanish' in name_lower or 'espanol' in name_lower
-                        or 'es-' in id_lower or 'es_' in id_lower
-                        or 'spanish' in id_lower):
-                    self._tts_voice_id = voice.id
-                    logger.info(f"Voz pyttsx3 en espanol: {voice.name}")
-                    break
-            if not self._tts_voice_id and voices:
-                self._tts_voice_id = voices[0].id
-            del engine
-        except Exception as e:
-            logger.error(f"Error inicializando pyttsx3: {e}")
+            return max(0.5, 1 + int(str(self.VELOCIDAD).replace("%", "").replace("+", "")) / 100)
+        except ValueError:
+            return 1.15
 
     def leer_respuesta(self, text):
         if not text or not text.strip():
             return
-
         self.detener_lectura()
+        limpio = self._clean_text_for_tts(text)
+        if not limpio:
+            return
+        self._ultimo_dicho = limpio
         self._speaking = True
-        self._tts_stop_event = threading.Event()
-        stop_event = self._tts_stop_event
+        self._emitir("hablando")
+        stop = self._tts_stop_event = threading.Event()
+        destino = self._hablar_piper if (HAS_PIPER and HAS_SD) else self._hablar_pyttsx3
+        self._tts_thread = threading.Thread(target=destino, args=(limpio, stop), daemon=True, name="Habla")
+        self._tts_thread.start()
 
-        if HAS_EDGE_TTS:
-            self._leer_con_edge_tts(text, stop_event)
-        elif HAS_PYTTSX3:
-            self._leer_con_pyttsx3(text, stop_event)
-        else:
-            logger.error("No hay motor TTS disponible.")
+    def _hablar_piper(self, texto, stop):
+        try:
+            voz = self._voz_piper(self.VOZ)
+            config = SynthesisConfig(length_scale=1 / self._factor_velocidad())
+            # Frase por frase: empieza a hablar sin esperar a todo el texto
+            for frase in re.split(r"(?<=[.!?;:])\s+", texto):
+                if stop.is_set():
+                    break
+                trozos = [c.audio_int16_array for c in voz.synthesize(frase, config)]
+                if not trozos or stop.is_set():
+                    continue
+                sd.play(np.concatenate(trozos), voz.config.sample_rate)
+                fin = time.monotonic() + sum(len(t) for t in trozos) / voz.config.sample_rate + 0.3
+                while time.monotonic() < fin and not stop.is_set():
+                    time.sleep(0.03)
+                if stop.is_set():
+                    sd.stop()
+        except Exception as e:
+            logger.error(f"Voz (Piper): {e}")
+            if HAS_PYTTSX3 and not stop.is_set():
+                self._hablar_pyttsx3(texto, stop)
+                return
+        finally:
+            self._fin_de_habla(stop)
+
+    def _hablar_pyttsx3(self, texto, stop):
+        try:
+            engine = pyttsx3.init()
+            engine.setProperty('rate', int(165 * self._factor_velocidad()))
+            engine.say(texto)
+            engine.runAndWait()
+        except Exception as e:
+            logger.error(f"Voz (pyttsx3): {e}")
+        finally:
+            self._fin_de_habla(stop)
+
+    def _fin_de_habla(self, stop):
+        if stop is self._tts_stop_event and not stop.is_set():
             self._speaking = False
-
-    def _leer_con_edge_tts(self, text, stop_event):
-        def _speak_thread():
-            tmp_path = None
-            try:
-                clean_text = self._clean_text_for_tts(text)
-                if not clean_text.strip():
-                    return
-
-                num_palabras = len(clean_text.split())
-                t_min = min(60.0, max(0.5, num_palabras * 1.0))
-
-                logger.info(f"TTS edge: {num_palabras} palabras")
-
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
-                tmp_path = tmp.name
-                tmp.close()
-                self._tts_tmp_path = tmp_path
-
-                async def _generar():
-                    communicate = edge_tts.Communicate(
-                        clean_text,
-                        self.VOZ_EDGE,
-                        rate=self.VELOCIDAD_EDGE
-                    )
-                    await communicate.save(tmp_path)
-
-                asyncio.run(_generar())
-
-                if stop_event.is_set():
-                    logger.info("Lectura cancelada antes de reproducir.")
-                    return
-
-                tmp_ps = tmp_path.replace("\\", "\\\\").replace("'", "''")
-                ps_play = f"""
-                Add-Type -AssemblyName presentationCore;
-                $player = New-Object System.Windows.Media.MediaPlayer;
-                $player.Open([uri]'{tmp_ps}');
-                Start-Sleep -Milliseconds 300;
-                $player.Play();
-                while ($player.NaturalDuration.HasTimeSpan -eq $false) {{ Start-Sleep -Milliseconds 100 }};
-                $duracion = $player.NaturalDuration.TimeSpan.TotalSeconds;
-                Start-Sleep -Seconds $duracion;
-                $player.Close();
-                """
-
-                self._tts_process = subprocess.Popen(
-                    ["powershell", "-Command", ps_play],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
-                )
-                self._tts_process.wait()
-                self._tts_process = None
-
-            except Exception as e:
-                logger.error(f"Error en edge-tts: {e}")
-                if HAS_PYTTSX3 and not stop_event.is_set():
-                    logger.info("Fallback a pyttsx3 por error en edge-tts.")
-                    self._leer_con_pyttsx3(text, stop_event)
-                    return
-            finally:
-                if tmp_path:
-                    try:
-                        os.unlink(tmp_path)
-                    except:
-                        pass
-                self._tts_tmp_path = None
-                if not stop_event.is_set():
-                    self._speaking = False
-                    logger.debug("TTS edge termino.")
-
-        self._tts_thread = threading.Thread(target=_speak_thread, daemon=True)
-        self._tts_thread.start()
-
-    def _leer_con_pyttsx3(self, text, stop_event):
-        def _speak_thread():
-            engine = None
-            try:
-                clean_text = self._clean_text_for_tts(text)
-                if not clean_text.strip():
-                    return
-
-                engine = pyttsx3.init()
-                engine.setProperty('rate', 175)
-                engine.setProperty('volume', 1.0)
-                if self._tts_voice_id:
-                    engine.setProperty('voice', self._tts_voice_id)
-
-                engine.say(clean_text)
-                engine.runAndWait()
-
-            except Exception as e:
-                logger.error(f"Error en pyttsx3: {e}")
-            finally:
-                try:
-                    if engine is not None:
-                        engine.stop()
-                        del engine
-                except:
-                    pass
-                self._speaking = False
-                logger.debug("TTS pyttsx3 termino.")
-
-        self._tts_thread = threading.Thread(target=_speak_thread, daemon=True)
-        self._tts_thread.start()
+            self._emitir("escuchando" if self._is_listening else "apagado")
 
     def detener_lectura(self):
         if self._tts_stop_event is not None:
             self._tts_stop_event.set()
             self._tts_stop_event = None
-
-        if self._tts_process is not None:
+        if HAS_SD:
             try:
-                self._tts_process.terminate()
-                self._tts_process.wait(timeout=1)
-            except Exception as e:
-                logger.debug(f"No se pudo terminar PowerShell: {e}")
-            self._tts_process = None
-
-        if self._tts_tmp_path is not None:
-            try:
-                os.unlink(self._tts_tmp_path)
-            except:
+                sd.stop()
+            except Exception:
                 pass
-            self._tts_tmp_path = None
-
-        if self._tts_thread is not None and self._tts_thread.is_alive():
+        if self._tts_thread is not None and self._tts_thread is not threading.current_thread():
             self._tts_thread.join(timeout=2.0)
-            self._tts_thread = None
+        self._tts_thread = None
+        if self._speaking:
+            self._speaking = False
+            self._emitir("escuchando" if self._is_listening else "apagado")
 
-        self._speaking = False
+    # ============================================================
+    # OÍR (Whisper)
+    # ============================================================
+    def _cargar_whisper(self):
+        if self._whisper is None and HAS_WHISPER:
+            hilos = max(2, (os.cpu_count() or 4) // 2)
+            self._whisper = WhisperModel(MODELO_WHISPER if os.path.isdir(MODELO_WHISPER) else "small",
+                                         device="cpu", compute_type="int8", cpu_threads=hilos)
+            logger.info("Voz: Whisper cargado")
+        return self._whisper
 
+    def transcribir(self, audio) -> str:
+        """sr.AudioData -> texto. Vacío si no hay nada claro."""
+        modelo = self._cargar_whisper()
+        if modelo is None:
+            return ""
+        pcm = np.frombuffer(audio.get_raw_data(convert_rate=16000, convert_width=2), np.int16)
+        segmentos, _ = modelo.transcribe(pcm.astype(np.float32) / 32768, language="es", beam_size=1,
+                                         vad_filter=True, condition_on_previous_text=False, hotwords=PISTAS)
+        partes = [s.text for s in segmentos if s.no_speech_prob < 0.6 and s.avg_logprob > -1.2]
+        texto = " ".join(partes).strip()
+        return "" if _ALUCINACIONES.fullmatch(_normalizar(texto)) else corregir(texto)
+
+    def start(self):
+        if self._is_listening:
+            return
+        if not HAS_WHISPER:
+            logger.error("Voz: falta faster-whisper")
+            return
+        self._is_listening = True
+        self._processing = False
+        self.thread = threading.Thread(target=self._listen_loop, daemon=True, name="Escucha")
+        self.thread.start()
+        self._emitir("escuchando")
+        logger.info("Voz: escucha activada (local)")
+
+    def stop(self):
+        self._is_listening = False
+        self._processing = False
+        self.detener_lectura()
+        if self.thread and self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=1)
+        self._emitir("apagado")
+        logger.info("Voz: escucha desactivada")
+
+    def is_listening(self):
+        return self._is_listening
+
+    def pausar_escucha(self):
+        """Mientras Éter procesa lo que dijiste. reanudar_escucha() la vuelve a abrir."""
+        with self._lock:
+            self._processing = True
+            self._pausada_desde = time.monotonic()
+
+    def reanudar_escucha(self):
+        with self._lock:
+            self._processing = False
+
+    def _es_eco(self, texto):
+        """¿Lo que se oyó es lo que Éter acaba de decir?"""
+        oido, dicho = _normalizar(texto).split(), set(_normalizar(self._ultimo_dicho).split())
+        return not oido or sum(p in dicho for p in oido) / len(oido) >= 0.6
+
+    def _procesando(self):
+        """Una pausa que nadie cerró se suelta sola."""
+        if self._processing and time.monotonic() - self._pausada_desde > PAUSA_MAXIMA:
+            logger.warning("Voz: la respuesta no llegó; vuelvo a escuchar.")
+            self.reanudar_escucha()
+        return self._processing
+
+    def _listen_loop(self):
+        try:
+            self._cargar_whisper()
+            with self.microphone as source:
+                self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
+            self._umbral_base = self.recognizer.energy_threshold
+        except Exception as e:
+            logger.error(f"Voz: no pude preparar el micrófono: {e}")
+        estaba_hablando = False
+        while self._is_listening:
+            try:
+                if self._procesando() and not self._speaking:
+                    time.sleep(0.1)
+                    continue
+                hablando = self._speaking
+                if estaba_hablando and not hablando:
+                    # Su propia voz subió el umbral: se vuelve al del cuarto
+                    self.recognizer.energy_threshold = self._umbral_base
+                estaba_hablando = hablando
+                with self.microphone as source:
+                    audio = self.recognizer.listen(source, timeout=4, phrase_time_limit=4 if hablando else 25)
+                if not self._is_listening:
+                    break
+                if not hablando and not self._speaking:
+                    self._emitir("entendiendo")
+                texto = self.transcribir(audio)
+                if not hablando and not self._speaking:
+                    self._emitir("escuchando")
+                if not texto:
+                    continue
+                if es_orden_de_parar(texto):
+                    logger.info(f"Voz: '{texto}' → me callo")
+                    if self._speaking:
+                        self.detener_lectura()
+                    self.interrumpido.emit()
+                    continue
+                if (hablando or self._speaking) and _LLAMADO.match(_normalizar(texto)):
+                    logger.info(f"Voz: me hablaron por mi nombre mientras hablaba: '{texto}'")
+                    self.detener_lectura()      # "Éter, busca...": se calla y atiende
+                    self.reanudar_escucha()
+                elif self._speaking or self._procesando() or (hablando and self._es_eco(texto)):
+                    # Se oyó a sí mismo, o aún responde lo anterior. Si empezaste a hablar
+                    # justo cuando terminó, lo tuyo no se parece a lo que dijo: sí pasa.
+                    logger.info(f"Voz: ignoré '{texto[:40]}' (hablando={hablando or self._speaking})")
+                    continue
+                logger.info(f"Voz: oí '{texto}'")
+                self.pausar_escucha()
+                self.texto_reconocido.emit(texto)
+            except sr.WaitTimeoutError:
+                pass
+            except Exception as e:
+                logger.error(f"Voz: error en la escucha: {e}")
+                time.sleep(1.0)         # p. ej. micrófono ocupado: reintenta sin saturar
+                self.reanudar_escucha()
+            time.sleep(0.05)
+
+    # ============================================================
+    # TEXTO PARA LEER
+    # ============================================================
     def _clean_text_for_tts(self, text):
         text = self._latex_a_texto(text)
 
@@ -355,86 +477,3 @@ class VoiceEngine(QObject):
         text = re.sub(r'\s+', ' ', text)
 
         return text.strip()
-
-    def start(self):
-        if self._is_listening:
-            logger.warning("Ya se esta escuchando.")
-            return
-
-        self._is_listening = True
-        self._processing = False
-        self.thread = threading.Thread(target=self._listen_loop, daemon=True)
-        self.thread.start()
-        logger.info("Voz: Escuchando activada")
-
-    def stop(self):
-        self._is_listening = False
-        self._processing = False
-        self.detener_lectura()
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=1)
-        logger.info("Voz: Escuchando desactivada")
-
-    def is_listening(self):
-        return self._is_listening
-
-    def pausar_escucha(self):
-        """Mientras Éter procesa lo que dijiste. reanudar_escucha() la vuelve a abrir."""
-        with self._lock:
-            self._processing = True
-            self._pausada_desde = time.monotonic()
-
-    def reanudar_escucha(self):
-        with self._lock:
-            self._processing = False
-
-    def _ocupada(self):
-        """Procesando o hablando. Una pausa que nadie cerró se suelta sola."""
-        if self._processing and time.monotonic() - self._pausada_desde > PAUSA_MAXIMA:
-            logger.warning("Voz: la respuesta no llegó; vuelvo a escuchar.")
-            self.reanudar_escucha()
-        return self._processing or self._speaking
-
-    def _listen_loop(self):
-        while self._is_listening:
-            try:
-                if self._ocupada():
-                    time.sleep(0.1)
-                    continue
-
-                with self.microphone as source:
-                    self.recognizer.adjust_for_ambient_noise(source, duration=0.2)
-                    logger.debug("Voz: Escuchando...")
-
-                    audio = self.recognizer.listen(
-                        source,
-                        timeout=5,
-                        phrase_time_limit=None
-                    )
-
-                # Si mientras grababa empezó a hablar Éter, se estaría oyendo a sí mismo
-                if self._ocupada() or not self._is_listening:
-                    continue
-                try:
-                    text = self.recognizer.recognize_google(audio, language="es-ES")
-                    logger.info(f"Voz: Detectado: '{text}'")
-
-                    self.pausar_escucha()
-                    self.texto_reconocido.emit(text)
-
-                except sr.UnknownValueError:
-                    pass
-                except sr.RequestError as e:
-                    logger.error(f"Voz: Error de conexion a Google: {e}")
-                    with self._lock:
-                        self._processing = False
-
-            except sr.WaitTimeoutError:
-                pass
-            except Exception as e:
-                if "listening" not in str(e):
-                    logger.error(f"Voz: Error en bucle: {e}")
-                    time.sleep(1.0)         # p. ej. micrófono ocupado: reintenta sin saturar
-                self.reanudar_escucha()
-
-            time.sleep(0.1)

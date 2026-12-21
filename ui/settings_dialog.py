@@ -14,23 +14,13 @@ from modules.memory_db import MemoryDB
 from utils.logger import logger
 
 
-# Voces disponibles de edge-tts (español)
-VOCES_EDGE = [
-    ("es-MX-DaliaNeural", "🇲🇽 Dalia (México, femenina)"),
-    ("es-MX-JorgeNeural", "🇲🇽 Jorge (México, masculina)"),
-    ("es-ES-ElviraNeural", "🇪🇸 Elvira (España, femenina)"),
-    ("es-ES-AlvaroNeural", "🇪🇸 Álvaro (España, masculina)"),
-    ("es-AR-ElenaNeural", "🇦🇷 Elena (Argentina, femenina)"),
-    ("es-AR-TomasNeural", "🇦🇷 Tomás (Argentina, masculina)"),
-    ("es-CO-SalomeNeural", "🇨🇴 Salomé (Colombia, femenina)"),
-    ("es-CO-GonzaloNeural", "🇨🇴 Gonzalo (Colombia, masculina)"),
-    ("es-CL-CatalinaNeural", "🇨🇱 Catalina (Chile, femenina)"),
-    ("es-CL-LorenzoNeural", "🇨🇱 Lorenzo (Chile, masculina)"),
-    ("es-PE-CamilaNeural", "🇵🇪 Camila (Perú, femenina)"),
-    ("es-PE-AlexNeural", "🇵🇪 Alex (Perú, masculina)"),
-    ("es-US-PalomaNeural", "🇺🇸 Paloma (USA, español, femenina)"),
-    ("es-US-AlonsoNeural", "🇺🇸 Alonso (USA, español, masculina)"),
-]
+from core.voice_engine import VOZ_DEFECTO, voces_instaladas
+
+
+def _nombre_voz(codigo):
+    """'es_MX-claude-high' -> 'claude (es_MX, high)'"""
+    partes = codigo.split("-")
+    return f"{partes[1]} ({partes[0]}, {partes[2]})" if len(partes) == 3 else codigo
 
 
 class SettingsDialog(QDialog):
@@ -127,13 +117,13 @@ class SettingsDialog(QDialog):
         layout.setSpacing(16)
 
         # --- Grupo: Voz TTS ---
-        voice_group = QGroupBox("Voz (TTS)")
+        voice_group = QGroupBox("Voz local (Piper)")
         voice_layout = QFormLayout(voice_group)
         voice_layout.setSpacing(10)
 
         self.voice_combo = QComboBox()
-        for code, label in VOCES_EDGE:
-            self.voice_combo.addItem(label, code)
+        for code in voces_instaladas() or [VOZ_DEFECTO]:
+            self.voice_combo.addItem(_nombre_voz(code), code)
         voice_layout.addRow("Voz:", self.voice_combo)
 
         # Velocidad
@@ -184,12 +174,12 @@ class SettingsDialog(QDialog):
         velocidad = self.speed_slider.value()
 
         # Guardar temporalmente y reproducir
-        voz_original = self.voice_engine.VOZ_EDGE
-        vel_original = self.voice_engine.VELOCIDAD_EDGE
+        voz_original = self.voice_engine.VOZ
+        vel_original = self.voice_engine.VELOCIDAD
 
-        self.voice_engine.VOZ_EDGE = voz_code
+        self.voice_engine.VOZ = voz_code
         signo = "+" if velocidad >= 0 else ""
-        self.voice_engine.VELOCIDAD_EDGE = f"{signo}{velocidad}%"
+        self.voice_engine.VELOCIDAD = f"{signo}{velocidad}%"
 
         self.voice_engine.leer_respuesta(
             "Mira bro, así suena mi voz con esta configuración. ¿Te gusta o qué?"
@@ -200,12 +190,12 @@ class SettingsDialog(QDialog):
 
     def _restaurar_voz(self, voz, velocidad):
         if self.voice_engine:
-            self.voice_engine.VOZ_EDGE = voz
-            self.voice_engine.VELOCIDAD_EDGE = velocidad
+            self.voice_engine.VOZ = voz
+            self.voice_engine.VELOCIDAD = velocidad
 
     def cargar_preferencias(self):
         """Carga la voz y velocidad guardadas en SQLite."""
-        voz_guardada = self.db.obtener_contexto("tts_voz") or "es-MX-DaliaNeural"
+        voz_guardada = self.db.obtener_contexto("tts_voz") or VOZ_DEFECTO
         vel_guardada = self.db.obtener_contexto("tts_velocidad") or "+15%"
 
         # Buscar índice de voz
@@ -232,8 +222,8 @@ class SettingsDialog(QDialog):
         self.db.guardar_contexto("tts_velocidad", vel_str)
 
         if self.voice_engine:
-            self.voice_engine.VOZ_EDGE = voz
-            self.voice_engine.VELOCIDAD_EDGE = vel_str
+            self.voice_engine.VOZ = voz
+            self.voice_engine.VELOCIDAD = vel_str
 
         logger.info(f"⚙️ Configuración guardada: voz={voz}, velocidad={vel_str}")
         self.accept()

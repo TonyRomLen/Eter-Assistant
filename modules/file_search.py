@@ -6,6 +6,8 @@ import os
 import sys
 import re
 import subprocess
+import time
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -44,173 +46,134 @@ class FileSearch:
             "archive": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2"]
         }
     
-    def search_files(self, query, max_results=50):
-        """
-        Busca archivos en el sistema que coincidan con la consulta
-        
-        Args:
-            query: Término de búsqueda
-            max_results: Número máximo de resultados
-            
-        Returns:
-            Lista de diccionarios con información de archivos
-        """
-        results = []
-        search_dir = os.path.expanduser("~")
-        
+    # ============================================================
+    # BÚSQUEDA CON PUNTAJE
+    # ============================================================
+    # Carpetas de programas, entornos y cachés: miles de archivos que no son "tuyos"
+    SALTAR = {
+        "node_modules", "__pycache__", "site-packages", "dist-packages", "venv", ".venv", "env",
+        "miniconda", "miniconda3", "anaconda3", "conda", "Lib", "AppData", "Windows", "WindowsApps",
+        "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "$WinREAgent",
+        "System Volume Information", "Recovery", "PerfLogs", "MSOCache", "Config.Msi", "cache", "Cache",
+    }
+
+    def raices(self):
+        """Dónde buscar, en orden: tu carpeta de usuario, el resto de C: y los otros discos."""
+        home = os.path.expanduser("~")
+        salida = [home]
+        sistema = os.path.splitdrive(home)[0] + "\\"
         try:
-            for root, dirs, files in os.walk(search_dir):
-                # Saltar directorios excluidos
-                dirs[:] = [d for d in dirs if d not in self.excluded_dirs]
-                
-                # Verificar si hay demasiados resultados
-                if len(results) >= max_results * 2:
-                    break
-                
-                for file in files:
-                    # Verificar extensión excluida
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in self.excluded_extensions:
+            for nombre in sorted(os.listdir(sistema)):
+                ruta = os.path.join(sistema, nombre)
+                if (os.path.isdir(ruta) and nombre not in self.SALTAR and nombre not in self.excluded_dirs
+                        and nombre.lower() not in ("users", "usuarios") and not nombre.startswith(("$", "."))):
+                    salida.append(ruta)
+        except OSError:
+            pass
+        if sys.platform == "win32":
+            import ctypes
+            mascara = ctypes.windll.kernel32.GetLogicalDrives()
+            for i in range(26):
+                letra = f"{chr(65 + i)}:\\"
+                if mascara >> i & 1 and letra != sistema and ctypes.windll.kernel32.GetDriveTypeW(letra) == 3:
+                    salida.append(letra)        # 3 = disco fijo
+        return salida
+
+    @staticmethod
+    def _norm(texto):
+        texto = unicodedata.normalize("NFD", texto.lower())
+        return "".join(c for c in texto if unicodedata.category(c) != "Mn")
+
+    def puntaje(self, nombre, consulta):
+        """0 = no coincide. Más alto = mejor: nombre exacto > empieza igual > contiene > todas las palabras."""
+        n, q = self._norm(nombre), self._norm(consulta).strip(" \"'")
+        if not q:
+            return 1
+        base = os.path.splitext(n)[0]
+        if q in (n, base):
+            return 100
+        if n.startswith(q):
+            return 85
+        if re.search(r"(?:^|[^a-z0-9])" + re.escape(q), n):
+            return 75
+        if len(q) >= 3 and q in n:
+            return 60
+        palabras = [p for p in re.split(r"[\s_\-.]+", q) if p]
+        def esta(p):
+            return (p in n) if len(p) >= 3 else bool(re.search(r"(?:^|[^a-z0-9])" + re.escape(p), n))
+        hallados = sum(esta(p) for p in palabras)
+        if palabras and hallados == len(palabras):
+            return 50
+        if len(palabras) > 1 and hallados >= max(2, len(palabras) - 1):
+            return 25
+        return 0
+
+    def buscar(self, consulta="", extensiones=(), raices=None, dias=None, max_results=50, segundos=25):
+        """
+        Recorre las carpetas y devuelve los mejores resultados (no los primeros que salen).
+        extensiones: (".pdf",...) para filtrar. dias: solo modificados en los últimos N días.
+        """
+        limite_fecha = time.time() - dias * 86400 if dias is not None else None
+        fin = time.monotonic() + segundos
+        candidatos = []
+        for raiz in raices or self.raices():
+            for root, dirs, files in os.walk(raiz):
+                dirs[:] = [d for d in dirs if d not in self.SALTAR and d not in self.excluded_dirs
+                           and not d.startswith((".", "$"))]
+                for archivo in files:
+                    ext = os.path.splitext(archivo)[1].lower()
+                    if extensiones and ext not in extensiones:
                         continue
-                    
-                    # Coincidencia con la consulta
-                    if self._match_file(file, query):
-                        path = os.path.join(root, file)
-                        result = self._get_file_info(path)
-                        if result:
-                            results.append(result)
-                            if len(results) >= max_results:
-                                break
-        
-        except Exception as e:
-            print(f"Error en búsqueda: {e}")
-        
-        # Ordenar por relevancia (más reciente primero)
-        results.sort(key=lambda x: x.get('modified', ''), reverse=True)
-        
-        return results[:max_results]
-    
-    def search_by_type(self, file_type, max_results=50):
-        """
-        Busca archivos por tipo
-        """
-        results = []
-        search_dir = os.path.expanduser("~")
-        
-        # Detectar extensiones para el tipo
-        extensions = []
-        for ftype, exts in self.file_types.items():
-            if file_type in ftype or file_type in exts:
-                extensions.extend(exts)
-        
-        if not extensions:
-            return []
-        
-        try:
-            for root, dirs, files in os.walk(search_dir):
-                dirs[:] = [d for d in dirs if d not in self.excluded_dirs]
-                
-                if len(results) >= max_results * 2:
-                    break
-                
-                for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in extensions:
-                        path = os.path.join(root, file)
-                        result = self._get_file_info(path)
-                        if result:
-                            results.append(result)
-                            if len(results) >= max_results:
-                                break
-        
-        except Exception as e:
-            print(f"Error en búsqueda por tipo: {e}")
-        
-        results.sort(key=lambda x: x.get('modified', ''), reverse=True)
-        return results[:max_results]
-    
-    def search_recent(self, query="", days=1, max_results=50):
-        """
-        Busca archivos recientes
-        """
-        results = []
-        search_dir = os.path.expanduser("~")
-        cutoff = datetime.now() - timedelta(days=days)
-        
-        try:
-            for root, dirs, files in os.walk(search_dir):
-                dirs[:] = [d for d in dirs if d not in self.excluded_dirs]
-                
-                if len(results) >= max_results * 2:
-                    break
-                
-                for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in self.excluded_extensions:
+                    if not extensiones and ext in self.excluded_extensions and not consulta:
                         continue
-                    
-                    path = os.path.join(root, file)
-                    
+                    p = self.puntaje(archivo, consulta)
+                    if not p:
+                        continue
+                    ruta = os.path.join(root, archivo)
                     try:
-                        mtime = datetime.fromtimestamp(os.path.getmtime(path))
-                        if mtime >= cutoff:
-                            if not query or self._match_file(file, query):
-                                result = self._get_file_info(path)
-                                if result:
-                                    results.append(result)
-                                    if len(results) >= max_results:
-                                        break
-                    except:
+                        mtime = os.path.getmtime(ruta)
+                    except OSError:
                         continue
-        
-        except Exception as e:
-            print(f"Error en búsqueda reciente: {e}")
-        
-        results.sort(key=lambda x: x.get('modified', ''), reverse=True)
-        return results[:max_results]
-    
+                    if limite_fecha is not None and mtime < limite_fecha:
+                        continue
+                    # Más cerca de la raíz y más reciente: un poco mejor
+                    candidatos.append((p - ruta.count(os.sep) * 0.3, mtime, ruta))
+                if time.monotonic() > fin:
+                    logger.warning(f"Búsqueda de archivos: corté a los {segundos} s")
+                    break
+            if time.monotonic() > fin:
+                break
+        candidatos.sort(key=lambda c: (-c[0], -c[1]))
+        salida = []
+        for p, _, ruta in candidatos[:max_results]:
+            info = self._get_file_info(ruta)
+            if info:
+                info["score"] = round(p, 1)
+                salida.append(info)
+        return salida
+
+    def search_files(self, query, max_results=50):
+        return self.buscar(query, max_results=max_results)
+
+    def search_recent(self, query="", days=1, max_results=50):
+        return self.buscar(query, dias=days, max_results=max_results)
+
     def search_in_path(self, query, path, max_results=50):
-        """
-        Busca archivos en una ruta específica
-        """
-        results = []
-        
         if not os.path.exists(path):
             return []
-        
         if not os.path.isdir(path):
-            # Si es un archivo, verificar si coincide
-            if self._match_file(os.path.basename(path), query):
-                result = self._get_file_info(path)
-                return [result] if result else []
-            return []
-        
-        try:
-            for root, dirs, files in os.walk(path):
-                dirs[:] = [d for d in dirs if d not in self.excluded_dirs]
-                
-                if len(results) >= max_results:
-                    break
-                
-                for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in self.excluded_extensions:
-                        continue
-                    
-                    if self._match_file(file, query):
-                        full_path = os.path.join(root, file)
-                        result = self._get_file_info(full_path)
-                        if result:
-                            results.append(result)
-                            if len(results) >= max_results:
-                                break
-        
-        except Exception as e:
-            print(f"Error en búsqueda en ruta: {e}")
-        
-        results.sort(key=lambda x: x.get('modified', ''), reverse=True)
-        return results[:max_results]
-    
+            info = self._get_file_info(path) if self.puntaje(os.path.basename(path), query) else None
+            return [info] if info else []
+        return self.buscar(query, raices=[path], max_results=max_results)
+
+    def find_file_by_name(self, name, max_results=10):
+        return self.buscar(name, max_results=max_results)
+
+    def search_by_type(self, file_type, max_results=50):
+        extensiones = tuple(e for t, exts in self.file_types.items()
+                            if file_type in t or file_type in exts for e in exts)
+        return self.buscar("", extensiones=extensiones, max_results=max_results) if extensiones else []
+
     def _match_file(self, filename, query):
         """
         Verifica si un archivo coincide con la consulta
@@ -319,39 +282,6 @@ class FileSearch:
         
         except Exception as e:
             return None
-    def find_file_by_name(self, name, max_results=10):
-        """
-        Busca archivos por nombre parcial y devuelve el primero que coincida
-        """
-        results = []
-        search_dir = os.path.expanduser("~")
-        name_lower = name.lower()
-
-        try:
-            for root, dirs, files in os.walk(search_dir):
-                dirs[:] = [d for d in dirs if d not in self.excluded_dirs]
-
-                if len(results) >= max_results:
-                    break
-
-                for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in self.excluded_extensions:
-                        continue
-
-                    if name_lower in file.lower():
-                        path = os.path.join(root, file)
-                        result = self._get_file_info(path)
-                        if result:
-                            results.append(result)
-                            if len(results) >= max_results:
-                                break
-
-        except Exception as e:
-            logger.error(f"Error buscando por nombre: {e}")
-
-        return results
-
     def open_file(self, path):
         """
         Abre un archivo en el sistema

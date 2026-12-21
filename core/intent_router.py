@@ -88,7 +88,7 @@ _URL = re.compile(
 # Frases que pertenecen a otros bloques de ChatEngine (visión, presencia, modos)
 _RESERVADO = re.compile(
     rf"^{_BUSCAR} (?:profundo|a fondo|normal)\b"
-    r"|\b(?:lector de pantalla|selector de ventanas|widget|jarvis|presencia)\b"
+    r"|\b(?:lector de pantalla|selector de ventanas|jarvis)\b"
 )
 
 
@@ -271,6 +271,7 @@ def extraer_youtube(texto: str) -> str:
 def extraer_busqueda_archivos(texto: str) -> dict:
     """Devuelve {query, extensiones, tipo, dias, carpeta}."""
     texto = _quitar(rf"^(?:{_BUSCAR}|{_ENCONTRAR})", limpiar(texto))
+    texto = _quitar(r"^(?:(?:el|un|mi|los|mis)\s+)?archivos?\s+locale?s?\b[\s:,]*", texto)
     datos = {"query": "", "extensiones": (), "tipo": None, "dias": None, "carpeta": None}
 
     # Carpeta: "en la carpeta X", "dentro de X", "en descargas"
@@ -345,6 +346,21 @@ def resolver_carpeta(nombre: str) -> str:
 # ============================================================
 # DETECCIÓN
 # ============================================================
+_INTERACCION = re.compile(
+    r"^(?:(?:dale|da|haz|hazle|has|dar|dame)\s+(?:un\s+)?(?:doble\s+)?(?:clic|click|clik|clicks?)\b"
+    r"|(?:picale|pica|presiona|pulsa|oprime|aprieta|cliquea|clickea|clikea)\b"
+    r"|(?:doble\s+)?(?:clic|click)\s+(?:derecho\s+)?(?:en|a|al|sobre)\b"
+    r"|(?:escribe|teclea)\b.+\ben (?:el|la) (?:campo|buscador|caja|cuadro|barra|casilla|chat|formulario|recuadro)\b"
+    r"|(?:abre|cierra|cambia|activa|desactiva|selecciona|marca|desmarca|minimiza|maximiza|desplaza|baja|sube)\b"
+    r".*\ben (?:mi|la) pantalla\b)"
+)
+
+
+def es_interaccion(t: str) -> bool:
+    """¿Pide usar el mouse sobre algo de la pantalla? (t ya normalizado)"""
+    return bool(_INTERACCION.search(t))
+
+
 def detectar_comando(texto: str):
     """Devuelve la intención del comando explícito, o None si no es un comando."""
     t = normalizar(limpiar(texto))
@@ -397,6 +413,14 @@ def detectar_comando(texto: str):
         r"\b(?:ventanas?|todas|izquierda|derecha|arriba|abajo)\b", t
     ):
         return "ventana"
+
+    # --- Archivo local: "archivo local V8", "busca el archivo local tarea" ---
+    if re.match(rf"(?:(?:{_BUSCAR}|{_ENCONTRAR})\s+)?(?:(?:el|un|mi|los|mis)\s+)?archivos? locale?s?\b", t):
+        return "buscar_archivos"
+
+    # --- Usar el mouse sobre la pantalla ---
+    if es_interaccion(t):
+        return "interactuar"
 
     # --- YouTube / música ---
     if re.match(r"(?:reproduce|reproducir)\b", t):

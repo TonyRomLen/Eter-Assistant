@@ -16,6 +16,7 @@ from collections import deque
 from PySide6.QtCore import QObject, Signal, QMetaObject, Qt, Q_ARG, Slot
 
 from modules.file_search import FileSearch
+from modules.interaccion import Interaccion
 from modules.web_search import WebSearch
 from modules.system_control import SystemControl
 from modules.memory_db import MemoryDB
@@ -54,6 +55,7 @@ class ChatEngine(QObject):
     signal_thinking_on = Signal()
     signal_thinking_off = Signal()
     signal_status = Signal(str)             # status ("conectado", "procesando", ...)
+    signal_estado = Signal(str)             # "actuando" mientras usa el mouse, "" al terminar
     signal_modo = Signal()                  # cambió el modo de pensamiento o la charla
 
     def __init__(self, parent_window=None):
@@ -61,7 +63,6 @@ class ChatEngine(QObject):
         self.parent_window = parent_window
         self.voice_engine = None
         self.memoria = deque(maxlen=50)
-        self.presence_callback = None
 
         # ✅ Modo de pensamiento actual (fuente de verdad)
         self.modo_actual_cache = OllamaMode.INTELIGENTE
@@ -72,6 +73,7 @@ class ChatEngine(QObject):
 
         # 2. Módulos base
         self.file_search = FileSearch()
+        self.interaccion = Interaccion()
         self.web_search = WebSearch()
         self.system = SystemControl()
         self.window_manager = WindowManager()
@@ -277,27 +279,12 @@ class ChatEngine(QObject):
         if re.fullmatch(r"(?:(?:desactiva(?:r)?|apaga|quita|sal(?:ir)? del?)(?: el)?(?: modo)? jarvis|adios jarvis"
                         r"|duermete jarvis|modo normal)", frase):
             return "__JARVIS_OFF__"
-
-        comandos_mostrar_presencia = [
-            "widget", "presencia", "despierta", "muéstrate", "muestrate", "aparece",
-        ]
-        comandos_ocultar_presencia = [
-            "ocúltate", "ocultate", "cierra el widget", "esconde la presencia", "oculta la presencia"
-        ]
-
-        if not es_pregunta and any(cmd in text_lower for cmd in comandos_mostrar_presencia):
-            if self.presence_callback:
-                self.presence_callback("¿Cómo puedo ayudarte?")
-                return "🔮 Ahí estoy, bro."
-            return "❌ PresenceWidget no conectado."
-
-        if not es_pregunta and any(cmd in text_lower for cmd in comandos_ocultar_presencia):
-            if self.parent_window and hasattr(self.parent_window, 'presence_widget'):
-                pw = self.parent_window.presence_widget
-                if pw:
-                    pw.hide_presence()
-                    return "🔮 Me oculto. Aquí ando si me necesitas."
-            return "❌ No puedo ocultarme ahora."
+        if re.fullmatch(r"(?:modo )?ayudante|(?:activa|pon)(?: el)? modo ayudante", frase):
+            if self.modo_charla:
+                self.toggle_modo_charla(False)
+            return ("🛠️ **Modo ayudante.** Ya no platico: busco en la web y en tus archivos, abro cosas, "
+                    "cambio el volumen, acomodo ventanas y le pico a lo que me digas en tu pantalla. "
+                    "Para volver a platicar: `modo charla`.")
 
         # ============================================================
         # MODO PROFUNDO (comando de texto)
@@ -491,6 +478,8 @@ class ChatEngine(QObject):
             return self._handle_open_url(text)
         elif intencion == "buscar_archivos":
             return self._handle_search(text)
+        elif intencion == "interactuar":
+            return self._handle_interaccion(text)
         elif intencion == "ayuda":
             return self._show_help()
         elif intencion == "limpiar":
@@ -1033,41 +1022,77 @@ class ChatEngine(QObject):
         if not query and datos["dias"] is None and not datos["carpeta"]:
             return "🔍 ¿Qué archivo quieres buscar?"
 
-        # Con nombre + tipo se filtra después, así que se piden más resultados
-        filtrar = bool(datos["query"] and extensiones)
-        limite = 500 if filtrar else 50
-        try:
-            if datos["carpeta"]:
-                carpeta = (
-                    self.context["current_path"] if datos["carpeta"] == "."
-                    else intent_router.resolver_carpeta(datos["carpeta"])
-                )
-                if not os.path.isdir(carpeta):
-                    return f"❌ No existe la carpeta: `{carpeta}`"
-                results = self.file_search.search_in_path(query, carpeta, max_results=limite)
-            elif datos["dias"] is not None:
-                results = self.file_search.search_recent(query, days=datos["dias"], max_results=limite)
+        raices = None
+        if datos["carpeta"]:
+            carpeta = (
+                self.context["current_path"] if datos["carpeta"] == "."
+                else intent_router.resolver_carpeta(datos["carpeta"])
+            )
+            if not os.path.isdir(carpeta):
+                return f"❌ No existe la carpeta: `{carpeta}`"
+            raices = [carpeta]
+        # Solo el tipo ("busca mis pdf"): la consulta vacía acepta cualquier nombre
+        consulta = datos["query"]
+
+        def _buscar():
+            try:
+                results = self.file_search.buscar(consulta, extensiones=extensiones, raices=raices,
+                                                  dias=datos["dias"], max_results=50)
+            except Exception as e:
+                logger.error(f"Búsqueda de archivos: {e}")
+                results = None
+            self.context["last_search"] = results or []
+            if results is None:
+                texto = "❌ Algo falló buscando archivos."
+            elif not results:
+                texto = f"🔍 No encontré archivos que coincidan con '{query or text}'."
             else:
-                results = self.file_search.search_files(query, max_results=limite)
-        except Exception as e:
-            return f"❌ Error: {str(e)}"
+                texto = f"📁 Encontré **{len(results)}** archivo(s), los que más se parecen primero:\n\n"
+                for i, r in enumerate(results[:10], 1):
+                    texto += f"{i}. **{r.get('name')}** · {r.get('size')} · {r.get('modified')}\n   `{r.get('path')}`\n\n"
+                if len(results) > 10:
+                    texto += f"... y {len(results) - 10} más.\n"
+                texto += "\nPara abrir uno: `abre 1`."
+            self._enviar_al_chat(texto, "eter")
+            self._desactivar_thinking()
 
-        if filtrar:
-            results = [r for r in results if r.get("extension") in extensiones]
+        self._activar_thinking()
+        threading.Thread(target=_buscar, daemon=True, name="BuscaArchivos").start()
+        return None
 
-        self.context["last_search"] = results
-        if not results:
-            return f"🔍 No encontré archivos que coincidan con '{query or text}'."
+    def _handle_interaccion(self, text):
+        """Usa el mouse sobre la pantalla; el modelo de visión elige qué tocar."""
+        modelo = ollama_service.modelos["vision"] or MODELOS_DEFECTO["vision"]
+        tiene_vision = "vision" in ollama_service.capacidades(modelo)
 
-        count = len(results)
-        response = f"📁 Encontré **{count}** archivo(s):\n\n"
-        for i, result in enumerate(results[:10], 1):
-            name = result.get('name', 'Archivo')
-            path = result.get('path', '')
-            response += f"{i}. **{name}**\n   `{path}`\n\n"
-        if count > 10:
-            response += f"... y {count - 10} más.\n"
-        return response
+        def consultar(prompt, imagenes, sistema, esquema):
+            listo, caja = threading.Event(), {}
+            ollama_service.encolar(
+                prompt=prompt,
+                callback_exito=lambda r: (caja.update(ok=r), listo.set()),
+                callback_error=lambda e: (caja.update(error=e), listo.set()),
+                modo=OllamaMode.VISION, modelo=modelo, system_prompt=sistema,
+                imagenes=imagenes, formato=esquema, etiqueta="interaccion",
+            )
+            if not listo.wait(180):
+                raise TimeoutError("el modelo tardó demasiado")
+            if "error" in caja:
+                raise RuntimeError(caja["error"])
+            return caja["ok"]
+
+        def _hacer():
+            try:
+                texto = self.interaccion.ejecutar(text, consultar if tiene_vision else None,
+                                                  estado=self.signal_estado.emit)
+            except Exception as e:
+                logger.error(f"Interacción: {type(e).__name__}: {e}")
+                texto = f"❌ No pude hacerlo: {e}"
+            self._enviar_al_chat(texto, "eter")
+            self._desactivar_thinking()
+
+        self._activar_thinking()
+        threading.Thread(target=_hacer, daemon=True, name="Interaccion").start()
+        return None
 
     def _handle_path(self, text):
         match = re.search(r"cd ['\"]?([^'\"]+)['\"]?", text, re.IGNORECASE)
@@ -1129,7 +1154,9 @@ class ChatEngine(QObject):
 🌟 **Comandos:**
 
 🔮 **Modo JARVIS:** `modo jarvis` / `adiós jarvis` — Minimiza el chat, escucha, charla y te avisa si la pantalla cambia más del 95 %
-🔮 **Presencia:** `despierta` / `ocúltate`
+   • `Éter, para` — Se calla  • `Éter ayudante` — Deja de platicar y solo hace lo que pides
+📁 **Archivos:** `archivo local V8` / `busca mis pdf de facturas` / `abre 1`
+🖱️ **Pantalla:** `dale clic a Guardar` / `abre la carpeta Descargas en mi pantalla` / `escribe hola en el buscador`
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo
 💬 **Charla con Ollama:** `modo charla` / `modo comandos`
 🎤 **Voz:** `activa la escucha` / `deja de escuchar`
