@@ -1182,7 +1182,7 @@ class ChatEngine(QObject):
 🌟 **Comandos:**
 
 🔮 **Modo JARVIS:** `modo jarvis` / `adiós jarvis` — Minimiza el chat, escucha, charla y te avisa si la pantalla cambia más del 95 %
-   • `Éter, para` — Se calla  • `Éter ayudante` — Deja de platicar y solo hace lo que pides
+   • `Éter, para` / `detente` — Se calla  • `Éter` — Pausa la voz y te escucha  • `Éter ayudante` — Deja de platicar y solo hace lo que pides
 📁 **Archivos:** `archivo local V8` / `busca mis pdf de facturas` / `abre 1`
 🖱️ **Pantalla:** `dale clic a Guardar` / `abre la carpeta Descargas en mi pantalla` / `escribe hola en el buscador`
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo

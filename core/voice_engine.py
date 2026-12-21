@@ -61,6 +61,13 @@ _PARA = re.compile(
 )
 # "Éter, busca..." dicho mientras habla: lo interrumpe y se atiende
 _LLAMADO = re.compile(rf"{_NOMBRE}\b.+")
+# Solo su nombre: "Éter", "oye Éter", "Éter, espera" → pausa y escucha
+_ATENCION = re.compile(rf"(?:oye |hey |ey )?{_NOMBRE}(?: (?:oye|espera|escucha(?:me)?|un momento|un segundo))?")
+ESPERA_ATENCION = 7     # segundos que espera a que hables después de "Éter"
+
+
+def es_llamado_de_atencion(texto):
+    return bool(_ATENCION.fullmatch(_normalizar(texto)))
 # Pistas para Whisper y órdenes cortas que se corrigen si se oyeron casi iguales
 PISTAS = ("Éter, Jarvis, modo ayudante, modo charla, tema actual, archivo local, dale clic, "
           "volumen, ventanas, pantalla, modelos")
@@ -94,8 +101,21 @@ def corregir(texto):
     return arreglado if arreglado != norm else texto
 
 
-def es_orden_de_parar(texto):
-    return bool(_PARA.fullmatch(_normalizar(texto)))
+def es_orden_de_parar(texto, tolerante=False):
+    """
+    tolerante=True (mientras habla): también frases cortas que Whisper oyó un poco mal,
+    como 'etente' (detente) o 'Eter, Lara' (Éter, para).
+    """
+    norm = _normalizar(texto)
+    if _PARA.fullmatch(norm):
+        return True
+    if not tolerante or not 1 <= len(norm.split()) <= 3 or norm in ORDENES:
+        return False
+    return bool(difflib.get_close_matches(norm, _PARAR_FUZZY, n=1, cutoff=0.78))
+
+
+_PARAR_FUZZY = ("detente", "callate", "silencio", "eter para", "eter detente", "eter callate", "eter alto",
+                "ya basta", "eter basta", "para de hablar", "deja de hablar", "oye eter para")
 
 
 def voces_instaladas():
@@ -142,6 +162,7 @@ class VoiceEngine(QObject):
         self._tts_stop_event = None
         self._estado = "apagado"
         self._ultimo_dicho = ""
+        self._pausa = threading.Event()     # puesta: la voz espera (le dijiste "Éter")
 
         logger.info(f"VoiceEngine local: whisper={HAS_WHISPER}, piper={HAS_PIPER}, voz={self.VOZ}")
 
@@ -205,18 +226,32 @@ class VoiceEngine(QObject):
             voz = self._voz_piper(self.VOZ)
             config = SynthesisConfig(length_scale=1 / self._factor_velocidad())
             # Frase por frase: empieza a hablar sin esperar a todo el texto
+            tasa = voz.config.sample_rate
             for frase in re.split(r"(?<=[.!?;:])\s+", texto):
                 if stop.is_set():
                     break
                 trozos = [c.audio_int16_array for c in voz.synthesize(frase, config)]
                 if not trozos or stop.is_set():
                     continue
-                sd.play(np.concatenate(trozos), voz.config.sample_rate)
-                fin = time.monotonic() + sum(len(t) for t in trozos) / voz.config.sample_rate + 0.3
-                while time.monotonic() < fin and not stop.is_set():
-                    time.sleep(0.03)
-                if stop.is_set():
-                    sd.stop()
+                audio, desde = np.concatenate(trozos), 0
+                while desde < len(audio) and not stop.is_set():
+                    # Espera mientras está en pausa ("Éter": te está escuchando)
+                    while self._pausa.is_set() and not stop.is_set():
+                        time.sleep(0.05)
+                    if stop.is_set():
+                        break
+                    sd.play(audio[desde:], tasa)
+                    inicio = time.monotonic()
+                    fin = inicio + (len(audio) - desde) / tasa + 0.3
+                    while time.monotonic() < fin and not stop.is_set() and not self._pausa.is_set():
+                        time.sleep(0.03)
+                    if stop.is_set() or self._pausa.is_set():
+                        sd.stop()
+                    if self._pausa.is_set():
+                        # Al seguir, retoma un poco antes de donde se quedó
+                        desde = max(0, desde + int((time.monotonic() - inicio - 0.5) * tasa))
+                    else:
+                        desde = len(audio)
         except Exception as e:
             logger.error(f"Voz (Piper): {e}")
             if HAS_PYTTSX3 and not stop.is_set():
@@ -242,6 +277,7 @@ class VoiceEngine(QObject):
             self._emitir("escuchando" if self._is_listening else "apagado")
 
     def detener_lectura(self):
+        self._pausa.clear()
         if self._tts_stop_event is not None:
             self._tts_stop_event.set()
             self._tts_stop_event = None
@@ -278,7 +314,12 @@ class VoiceEngine(QObject):
                                          vad_filter=True, condition_on_previous_text=False, hotwords=PISTAS)
         partes = [s.text for s in segmentos if s.no_speech_prob < 0.6 and s.avg_logprob > -1.2]
         texto = " ".join(partes).strip()
-        return "" if _ALUCINACIONES.fullmatch(_normalizar(texto)) else corregir(texto)
+        norm = _normalizar(texto)
+        # "Éter" a secas a veces lo inventa del silencio (por las pistas); mientras habla sí cuenta:
+        # en el peor caso pausa unos segundos y sigue
+        if self._speaking and es_llamado_de_atencion(texto):
+            return texto
+        return "" if _ALUCINACIONES.fullmatch(norm) else corregir(texto)
 
     def start(self):
         if self._is_listening:
@@ -327,6 +368,44 @@ class VoiceEngine(QObject):
             self.reanudar_escucha()
         return self._processing
 
+    def _atender_llamado(self, llamado):
+        """
+        Le dijiste "Éter" mientras hablaba: pausa la voz y te escucha un momento.
+        Devuelve lo que dijiste para procesarlo, o "" (silencio: sigue hablando; "para": se calla).
+        """
+        logger.info(f"Voz: '{llamado}' → pauso y escucho")
+        self._pausa.set()
+        if HAS_SD:
+            try:
+                sd.stop()
+            except Exception:
+                pass
+        self._emitir("escuchando")
+        self.recognizer.energy_threshold = self._umbral_base      # ya no suena su voz
+        texto = ""
+        try:
+            with self.microphone as source:
+                audio = self.recognizer.listen(source, timeout=ESPERA_ATENCION, phrase_time_limit=20)
+            self._emitir("entendiendo")
+            texto = self.transcribir(audio)
+        except sr.WaitTimeoutError:
+            pass
+        except Exception as e:
+            logger.error(f"Voz: error escuchando tras el llamado: {e}")
+        if texto and (es_orden_de_parar(texto, True) or es_orden_de_parar("eter " + _normalizar(texto), True)):   # "Éter… para"
+            logger.info(f"Voz: '{texto}' → me callo")
+            self.detener_lectura()
+            self.interrumpido.emit()
+            return ""
+        if texto and not es_llamado_de_atencion(texto):
+            self.detener_lectura()          # lo nuevo reemplaza lo que estaba diciendo
+            return texto
+        logger.info("Voz: no dijiste nada más; sigo hablando")
+        self._pausa.clear()
+        if self._speaking:
+            self._emitir("hablando")
+        return ""
+
     def _listen_loop(self):
         try:
             self._cargar_whisper()
@@ -357,11 +436,19 @@ class VoiceEngine(QObject):
                     self._emitir("escuchando")
                 if not texto:
                     continue
-                if es_orden_de_parar(texto):
+                if es_orden_de_parar(texto, tolerante=hablando or self._speaking):
                     logger.info(f"Voz: '{texto}' → me callo")
                     if self._speaking:
                         self.detener_lectura()
                     self.interrumpido.emit()
+                    continue
+                if (hablando or self._speaking) and es_llamado_de_atencion(texto):
+                    texto = self._atender_llamado(texto)
+                    if not texto:
+                        continue                # no dijiste nada más: siguió hablando o ya se calló
+                    logger.info(f"Voz: oí '{texto}'")
+                    self.pausar_escucha()
+                    self.texto_reconocido.emit(texto)
                     continue
                 if (hablando or self._speaking) and _LLAMADO.match(_normalizar(texto)):
                     logger.info(f"Voz: me hablaron por mi nombre mientras hablaba: '{texto}'")
