@@ -56,6 +56,7 @@ class ChatEngine(QObject):
     signal_thinking_off = Signal()
     signal_status = Signal(str)             # status ("conectado", "procesando", ...)
     signal_estado = Signal(str)             # "actuando" mientras usa el mouse, "" al terminar
+    signal_pulso = Signal(int, int)         # dónde hizo clic (píxeles de pantalla): efecto visual
     signal_modo = Signal()                  # cambió el modo de pensamiento o la charla
 
     def __init__(self, parent_window=None):
@@ -73,7 +74,7 @@ class ChatEngine(QObject):
 
         # 2. Módulos base
         self.file_search = FileSearch()
-        self.interaccion = Interaccion()
+        self.interaccion = Interaccion(pulso=self.signal_pulso.emit)
         self.web_search = WebSearch()
         self.system = SystemControl()
         self.window_manager = WindowManager()

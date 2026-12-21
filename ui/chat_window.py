@@ -34,6 +34,7 @@ from ui.math_chat_area import MathChatArea
 from ui.game_window import GameWindow
 from ui.vision_window_selector import VisionWindowSelector
 from ui.jarvis_widget import JarvisWidget
+from ui.pulso_clic import PulsoClic
 from utils.logger import logger
 
 
@@ -238,6 +239,8 @@ class ChatWindow(QMainWindow):
         self.voice_engine.interrumpido.connect(lambda: self.jarvis_widget.mostrar_mensaje("🔇 Me callo."))
         self.chat_engine.signal_estado.connect(
             lambda estado: self.jarvis_widget.set_actuando(estado == "actuando"))
+        self.pulso_clic = PulsoClic()
+        self.chat_engine.signal_pulso.connect(self.pulso_clic.mostrar_en)
         self.btn_modos = None
         self.btn_modulos = None
         self.btn_sistema = None

@@ -16,19 +16,28 @@ from . import pantalla
 
 
 class Interaccion:
-    def __init__(self, capturar=None):
+    def __init__(self, capturar=None, pulso=None):
         self.capturar = capturar or (lambda: comun.capturar_pantalla())
+        self.pulso = pulso          # pulso(x, y) en coordenadas de pantalla: efecto visual del clic
+        self._accesibles = []
 
-    def ejecutar(self, instruccion, consultar_modelo=None, estado=lambda e: None) -> str:
+    def ejecutar(self, instruccion, consultar_modelo=None, estado=lambda e: None, verificar=True,
+                 evitar=None) -> str:
         """
         consultar_modelo(prompt, imagenes, sistema, esquema) -> str JSON (bloquea).
         estado("actuando") mientras usa el mouse, estado("") al terminar.
+        verificar=False: no revisa de cerca antes de picar (p. ej. en resultados de YouTube).
+        evitar: regex; si un texto (OCR) junto al punto elegido la cumple (p. ej. "Patrocinado"), busca otro.
         """
         frame = self.capturar()
         if frame is None:
             return "❌ No pude ver tu pantalla."
-        lista = pantalla.detectados(frame)
+        from . import accesibles, acciones
+        self._accesibles = accesibles.barra_de_tareas(acciones.DESPLAZAMIENTO)
+        lista = pantalla.detectados(frame) + self._accesibles
         atajo = pantalla.objetivo_por_texto(instruccion, lista)
+        if not atajo and consultar_modelo and self._accesibles and pantalla.pide_abrir_app(instruccion):
+            atajo = self._app_de_la_barra(instruccion, consultar_modelo)
         if atajo:
             objetivo, accion = atajo
             pasos, respuesta = [(accion, objetivo, "")], ""
@@ -36,15 +45,27 @@ class Interaccion:
         elif consultar_modelo is None:
             return "🖱️ No encontré ese texto en tu pantalla y no hay modelo de visión para buscarlo."
         else:
-            try:
-                bruto = consultar_modelo(pantalla.pedido(instruccion), pantalla.imagenes(frame),
-                                         pantalla.SISTEMA, pantalla.ESQUEMA)
-                pasos, respuesta = pantalla.leer_plan(bruto, frame, lista)
-            except Exception as e:
-                logger.error(f"Interacción: {type(e).__name__}: {e}")
-                return f"❌ El modelo no pudo decidir qué tocar: {e}"
-            pasos = [(accion, self._precisar(objetivo, frame, lista, consultar_modelo), texto)
-                     for accion, objetivo, texto in pasos]
+            descartados = []            # [(x, y, que_es)] lo que resultó no ser
+            for intento in range(2):
+                try:
+                    bruto = consultar_modelo(pantalla.pedido(instruccion, descartados, frame), pantalla.imagenes(frame),
+                                             pantalla.SISTEMA, pantalla.ESQUEMA)
+                    pasos, respuesta = pantalla.leer_plan(bruto, frame, lista)
+                except Exception as e:
+                    logger.error(f"Interacción: {type(e).__name__}: {e}")
+                    return f"❌ El modelo no pudo decidir qué tocar: {e}"
+                pasos = [(accion, self._precisar(objetivo, frame, lista, consultar_modelo), texto)
+                         for accion, objetivo, texto in pasos]
+                malo = pantalla.cerca_de(pasos, lista, evitar, frame) if evitar else None
+                if malo is None and verificar:
+                    malo = self._verificar(instruccion, pasos, frame, consultar_modelo, self._accesibles, lista)
+                if malo is None:
+                    break
+                descartados.append(malo)
+                logger.info(f"Interacción: intento {intento + 1}: en {malo[:2]} hay «{malo[2]}», no es lo pedido")
+            else:
+                return (f"🖱️ No hice nada: no encontré eso en tu pantalla. Lo más parecido era «{descartados[0][2]}» "
+                        "y no le piqué para no equivocarme. Dime dónde está o cómo se ve.")
 
         alto = frame.shape[0]
         pasos = [("clic" if accion == "doble_clic" and objetivo and pantalla.es_barra_de_tareas(objetivo.centro[1], alto)
@@ -54,7 +75,8 @@ class Interaccion:
                         f"en {objetivo.centro if objetivo else '-'}")
 
         if not pasos:
-            return f"🖱️ No hice nada: {respuesta or 'no encontré eso en tu pantalla.'}"
+            # La "respuesta" del modelo a veces dice que sí lo hizo: no repetirla
+            return "🖱️ No hice nada: no encontré eso en tu pantalla. Dime dónde está o cómo se ve."
         peligro = pantalla.riesgo_no_pedido(instruccion, pasos)
         if peligro:
             return (f"⚠️ Para eso tendría que tocar {peligro}, y no me lo pediste así. "
@@ -80,6 +102,53 @@ class Interaccion:
                     "Quizá no le atiné: dime el nombre exacto o dónde está (arriba, en la barra de tareas…).")
         return "🖱️ " + "; ".join(hechos) + "." + (f"\n\n{respuesta}" if respuesta else "")
 
+    def _app_de_la_barra(self, instruccion, consultar_modelo):
+        """'abre minecraft' cuando en la barra se llama 'TLauncher': el modelo elige entre los nombres reales."""
+        apps = [o for o in self._accesibles if not pantalla.ES_SISTEMA_BARRA.match(o.texto)]
+        if not apps:
+            return None
+        try:
+            nombre = pantalla.leer_app_barra(consultar_modelo(
+                pantalla.pedido_app_barra(instruccion, [o.texto for o in apps]), [],
+                pantalla.SISTEMA_APP_BARRA, pantalla.ESQUEMA_APP_BARRA))
+        except Exception as e:
+            logger.warning(f"Interacción: no pude elegir en la barra ({e})")
+            return None
+        elegido = next((o for o in apps if o.texto == nombre), None)
+        if elegido:
+            logger.info(f"Interacción: en la barra de tareas «{instruccion}» es «{elegido.texto}»")
+            return elegido, "clic"
+        return None
+
+    @staticmethod
+    def _verificar(instruccion, pasos, frame, consultar_modelo, accesibles_=(), lista_textos=()):
+        """Revisa de cerca cada punto donde se va a picar. Devuelve (x, y, que_es) del primero que no es, o None."""
+        from . import accesibles
+        for accion, objetivo, texto in pasos:
+            if objetivo is None or accion in ("tecla", "desplazar"):
+                continue
+            x, y = objetivo.centro
+            # Solo con un nombre confiable: el de Windows o el texto que leen tus algoritmos.
+            # (Reconocer un ícono por su dibujo es justo lo que el modelo hace mal.)
+            nombre = accesibles.nombre_en(x, y, accesibles_)
+            if nombre:
+                que_es, aspecto = nombre, "botón de la barra de tareas"
+            elif lista_textos and pantalla.texto_en(x, y, lista_textos):
+                que_es, aspecto = pantalla.texto_en(x, y, lista_textos), "texto en pantalla (leído por OCR)"
+            else:
+                continue
+            try:
+                coincide = pantalla.leer_comparar(consultar_modelo(
+                    pantalla.pedido_comparar(instruccion, objetivo.que or objetivo.texto, que_es, aspecto), [],
+                    pantalla.SISTEMA_COMPARAR, pantalla.ESQUEMA_COMPARAR))
+            except Exception as e:
+                logger.warning(f"Interacción: no pude verificar ({e})")
+                continue
+            logger.info(f"Interacción: verificación en ({x}, {y}): «{que_es}» coincide={coincide}")
+            if not coincide:
+                return x, y, que_es or "otra cosa"
+        return None
+
     @staticmethod
     def _precisar(objetivo, frame, lista, consultar_modelo):
         """Segundo vistazo con zoom alrededor del punto del modelo; luego tus algoritmos lo centran."""
@@ -99,19 +168,35 @@ class Interaccion:
             objetivo = pantalla.Objetivo((int(punto[0]), int(punto[1]), 1, 1), objetivo.texto, "punto")
         return pantalla.ajustar(objetivo, lista, frame)
 
-    @staticmethod
-    def _hacer(acciones, accion, objetivo, texto):
-        import time
+    def _picar(self, acciones, x, y, boton="left", veces=1):
+        """Clic que no cae sobre una ventana de Éter, con su pulso de color."""
+        from . import accesibles
+        px, py = acciones.a_pantalla(x, y)
+        escondidas = []
+        try:
+            if accesibles.ventana_de_eter_en(px, py):
+                escondidas = accesibles.apartar_eter(px, py)
+                time.sleep(0.25)        # que Windows termine de quitarla antes del clic
+        except Exception as e:
+            logger.debug(f"Interacción: no pude revisar las ventanas de Éter ({e})")
+        acciones.clic(x, y, boton=boton, veces=veces)
+        if self.pulso:
+            self.pulso(px, py)
+        if escondidas:
+            time.sleep(0.4)
+            accesibles.volver_a_mostrar(escondidas)
+
+    def _hacer(self, acciones, accion, objetivo, texto):
         donde = objetivo.describir() if objetivo else ""
         if accion in ("clic", "doble_clic", "clic_derecho"):
             x, y = objetivo.centro
-            acciones.clic(x, y, boton="right" if accion == "clic_derecho" else "left",
-                          veces=2 if accion == "doble_clic" else 1)
+            self._picar(acciones, x, y, boton="right" if accion == "clic_derecho" else "left",
+                        veces=2 if accion == "doble_clic" else 1)
             hecho = {"clic": "clic", "doble_clic": "doble clic", "clic_derecho": "clic derecho"}[accion]
             resultado = f"{hecho} en {donde}"
         elif accion == "escribir":
             if objetivo:
-                acciones.clic(*objetivo.centro)
+                self._picar(acciones, *objetivo.centro)
                 time.sleep(0.2)
             acciones.escribir(texto)
             resultado = f"escribí «{texto}»" + (f" en {donde}" if donde else "")

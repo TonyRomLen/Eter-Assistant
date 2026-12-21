@@ -57,6 +57,7 @@ class Objetivo:
     caja: tuple             # x, y, w, h en píxeles de la captura
     texto: str = ""         # lo que dice (OCR) o lo que es (según el modelo)
     tipo: str = "texto"     # "texto", "figura" o "punto"
+    que: str = ""           # lo que el modelo creyó que era (para verificarlo)
 
     @property
     def centro(self):
@@ -146,6 +147,89 @@ def leer_zoom(respuesta, caja):
     return x0 + x / 1000 * w, y0 + y / 1000 * h
 
 
+# ---------------- Tercer vistazo: ¿de verdad es eso? ----------------
+# Se compara lo que el modelo creyó elegir con un nombre confiable (Windows u OCR) de ese punto
+SISTEMA_COMPARAR = """Antes de hacer clic se revisa de cerca el punto elegido. Te dan lo que pidió el usuario,
+lo que el asistente CREYÓ elegir y lo que se IDENTIFICÓ al verlo de cerca. 'distinto' = true solo si lo
+identificado es claramente otra cosa: otra app, u otro texto que no tiene que ver con lo pedido.
+Si coincide con lo que creyó elegir, encaja con lo pedido o es demasiado genérico para saberlo: false.
+Ejemplos:
+- pidió «abre spotify», creyó «icono de Spotify», identificado «Discord» → true
+- pidió «el botón azul», creyó «botón Aceptar», identificado «Aceptar» → false
+- pidió «pon algo de jazz», creyó «título del video de jazz», identificado «Mix: Jazz relajante» → false
+- pidió «abre el bloc de notas», creyó «Bloc de notas», identificado «icono» → false
+- pidió «clic en Descargar», creyó «botón Descargar», identificado «Compartir» → true
+Responde con el JSON pedido."""
+
+ESQUEMA_COMPARAR = {"type": "object", "properties": {"distinto": {"type": "boolean"}}, "required": ["distinto"]}
+
+
+def pedido_comparar(instruccion, creyo, que_es, aspecto):
+    return (f"PIDIÓ: {instruccion}\nCREYÓ ELEGIR: {creyo or 'no dijo'}\n"
+            f"IDENTIFICADO DE CERCA: {que_es} (aspecto: {aspecto})")
+
+
+def leer_comparar(respuesta):
+    """True si coincide (o no se puede descartar)."""
+    return not bool(json.loads(respuesta).get("distinto"))
+
+
+def texto_en(x, y, lista):
+    """La línea de texto (OCR) más completa que contiene el punto, o None."""
+    textos = [o for o in lista if o.tipo == "texto" and o.caja[0] - 4 <= x <= o.caja[0] + o.caja[2] + 4
+              and o.caja[1] - 4 <= y <= o.caja[1] + o.caja[3] + 4 and o.caja[3] <= 90 and o.caja[2] <= 900
+              and len(o.texto) >= 3]
+    return max(textos, key=lambda o: len(o.texto)).texto if textos else None
+
+
+# ---------------- Apps de la barra de tareas por su nombre real ----------------
+ES_SISTEMA_BARRA = re.compile(r"(?i)^(?:widgets|inicio|buscar|vista de tareas|mostrar|reloj|red |volumen|"
+                              r"bater[ií]a|onedrive|centro de|notificaciones)")
+
+
+def pide_abrir_app(instruccion):
+    """'abre minecraft', 'pícale a steam': una app, no algo dentro de una ventana ni escribir."""
+    n = normalizar(instruccion)
+    if re.search(r"\b(?:escribe|teclea|desplaza|en el|en la|del|de la|boton|campo|pestana|enlace|menu|carpeta|"
+                 r"archivo|nota|icono de la|que dice)\b", n):
+        return False
+    return bool(re.match(r"(?:eter\s+)?(?:abre\w*|abrir|pica\w*|pique\w*|toca\w*|dale clic a|clic en|presiona|pulsa)\b", n))
+
+
+SISTEMA_APP_BARRA = """Te dan una petición del usuario y los nombres de los botones de su barra de tareas de Windows.
+Si uno de esos botones ES la app que pide (la misma app, o el programa con el que obviamente se abre,
+p. ej. el launcher de un juego), di su nombre EXACTO como aparece en la lista. Si ninguno lo es, 'ninguno'.
+Solo apps: si pide una carpeta, la papelera, un archivo, algo del escritorio o una parte de una ventana,
+'ninguno' (no el Explorador de archivos). Ante la duda, 'ninguno'.
+Responde con el JSON pedido."""
+
+ESQUEMA_APP_BARRA = {"type": "object", "properties": {"boton": {"type": "string"}}, "required": ["boton"]}
+
+
+def pedido_app_barra(instruccion, nombres):
+    return f"PETICIÓN: {instruccion}\nBOTONES: " + " | ".join(nombres)
+
+
+def leer_app_barra(respuesta):
+    return str(json.loads(respuesta).get("boton") or "").strip()
+
+
+def cerca_de(pasos, lista, evitar, frame):
+    """(x, y, texto) del primer clic que tiene junto un texto (OCR) que cumple `evitar`, o None."""
+    alto, ancho = frame.shape[:2]
+    patron = re.compile(evitar, re.IGNORECASE)
+    for accion, objetivo, _ in pasos:
+        if objetivo is None or accion not in ("clic", "doble_clic", "clic_derecho"):
+            continue
+        x, y = objetivo.centro
+        for o in lista:
+            ox, oy = o.centro
+            if o.tipo == "texto" and abs(ox - x) <= 0.3 * ancho and -0.05 * alto <= oy - y <= 0.13 * alto \
+                    and patron.search(normalizar(o.texto)):
+                return x, y, f"un anuncio («{o.texto}»)"
+    return None
+
+
 def es_barra_de_tareas(y, alto):
     return y >= alto - max(56, 0.055 * alto)
 
@@ -186,8 +270,14 @@ def objetivo_por_texto(instruccion, lista):
     return iguales[0], accion
 
 
-def pedido(instruccion):
-    return f"PETICIÓN: {instruccion}"
+def pedido(instruccion, descartados=(), frame=None):
+    texto = f"PETICIÓN: {instruccion}"
+    if descartados and frame is not None:
+        alto, ancho = frame.shape[:2]
+        for x, y, que_es in descartados:
+            texto += (f"\nOJO: en x={x / ancho * 1000:.0f}, y={y / alto * 1000:.0f} hay «{que_es}», que NO es lo que "
+                      "pide. Busca el elemento correcto; si no está en la pantalla, deja 'pasos' vacío.")
+    return texto
 
 
 def leer_plan(respuesta, frame, lista):
@@ -207,7 +297,7 @@ def leer_plan(respuesta, frame, lista):
         if -20 <= x <= 1020 and -20 <= y <= 1020:      # a veces se pasa un poco del borde
             x, y = min(max(x, 0), 999), min(max(y, 0), 999)
             que = str(p.get("que") or "").strip()
-            objetivo = Objetivo((int(x / 1000 * ancho), int(y / 1000 * alto), 1, 1), que or "ese punto", "punto")
+            objetivo = Objetivo((int(x / 1000 * ancho), int(y / 1000 * alto), 1, 1), que or "ese punto", "punto", que)
         if accion in ("clic", "doble_clic", "clic_derecho") and objetivo is None:
             continue
         pasos.append((accion, objetivo, str(p.get("texto") or "")))
@@ -221,7 +311,7 @@ def ajustar(objetivo, lista, frame):
     cerca = afinar(x, y, lista, ancho, alto)
     if cerca is None:
         return objetivo
-    return Objetivo(cerca.caja, cerca.texto if cerca.tipo == "texto" else objetivo.texto, cerca.tipo)
+    return Objetivo(cerca.caja, cerca.texto if cerca.tipo == "texto" else objetivo.texto, cerca.tipo, objetivo.que)
 
 
 def cambio(antes, despues):

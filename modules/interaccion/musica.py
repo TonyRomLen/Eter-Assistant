@@ -20,11 +20,22 @@ from . import pantalla
 FILTRO_PLAYLIST = "&sp=EgIQAw%3D%3D"
 
 
+# Junto a un anuncio de YouTube se lee esto (OCR)
+ANUNCIO = r"\b(?:patrocinado|anuncio|sponsored|promocionado)\b"
+
+
 def ruta_opera():
-    """opera.exe de Opera (o de Opera GX), según lo que Windows tiene registrado."""
+    """opera.exe del Opera que tienes abierto; si no, Opera GX y luego Opera (según el registro de Windows)."""
+    try:
+        import psutil
+        for proc in psutil.process_iter(["name", "exe"]):
+            if (proc.info["name"] or "").lower() == "opera.exe" and proc.info["exe"]:
+                return proc.info["exe"]
+    except Exception:
+        pass
     try:
         import winreg
-        for nombre in ("OperaStable", "Opera GXStable"):
+        for nombre in ("Opera GXStable", "OperaStable"):
             for raiz, base in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Clients\StartMenuInternet"),
                                (winreg.HKEY_CURRENT_USER, r"Software\Clients\StartMenuInternet")):
                 try:
@@ -116,5 +127,6 @@ def reproducir(consulta, interaccion, consultar_modelo, estado=lambda e: None):
     esperar_carga(interaccion.capturar, antes)
     traer_al_frente()
     time.sleep(1.0)
-    resultado = interaccion.ejecutar(instruccion_clic(consulta_limpia, playlist), consultar_modelo, estado)
+    resultado = interaccion.ejecutar(instruccion_clic(consulta_limpia, playlist), consultar_modelo, estado,
+                                   verificar=False, evitar=ANUNCIO)
     return f"🎵 Busqué «{consulta_limpia}» en YouTube con {navegador}.\n{resultado}"
