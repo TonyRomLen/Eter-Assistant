@@ -1126,10 +1126,26 @@ class ChatEngine(QObject):
         path = os.path.expanduser(objetivo)
         if os.path.exists(path) and self.file_search.open_file(path):
             return f"📂 Abriendo: `{path}`"
-        results = self.file_search.find_file_by_name(objetivo, max_results=5)
-        if results and self.file_search.open_file(results[0].get('path')):
-            return f"📂 Abriendo: `{results[0].get('path')}`"
-        return f"❌ No encontré ningún archivo llamado '{objetivo}'."
+        es_archivo = bool(re.search(r"\.\w{1,5}$", objetivo))
+
+        def _abrir():
+            # Solo un nombre que coincide de verdad (no una palabra suelta parecida)
+            results = [r for r in self.file_search.buscar(objetivo, max_results=5, segundos=12)
+                       if r.get("score", 0) >= 50]
+            if results and self.file_search.open_file(results[0].get('path')):
+                self._enviar_al_chat(f"📂 Abriendo: `{results[0].get('path')}`", "eter")
+            elif es_archivo:
+                self._enviar_al_chat(f"❌ No encontré ningún archivo llamado '{objetivo}'.", "eter")
+            else:
+                # No es un archivo: quizá es algo que se ve en la pantalla ("abre la papelera")
+                logger.info(f"Abrir: '{objetivo}' no es un archivo; lo busco en la pantalla")
+                self._handle_interaccion(text)
+                return
+            self._desactivar_thinking()
+
+        self._activar_thinking()
+        threading.Thread(target=_abrir, daemon=True, name="Abrir").start()
+        return None
 
     def _detectar_entidad(self, texto):
         partes = texto.split(',')

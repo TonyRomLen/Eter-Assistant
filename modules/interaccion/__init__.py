@@ -2,9 +2,9 @@
 Módulo de interacción: Éter usa tu mouse y teclado sobre lo que hay en pantalla.
 
 1. Captura la pantalla (sin las ventanas de Éter).
-2. Tus algoritmos de visión encuentran los objetivos: texto (OCR) y figuras.
-3. Si pides un texto que se ve tal cual ("dale clic a Guardar"), va directo.
-   Si no, el modelo de visión ve los objetivos numerados y elige cuáles usar.
+2. Si pides un texto que tus algoritmos leen tal cual ("dale clic a Guardar"), va directo.
+3. Si no, el modelo de visión ve la pantalla limpia, entiende a qué te refieres y
+   dice dónde está; tus algoritmos afinan el punto al centro del texto o figura.
 4. Se ejecutan los pasos. Lo peligroso (borrar, pagar, enviar...) solo si lo pediste.
 """
 
@@ -25,10 +25,7 @@ class Interaccion:
         frame = self.capturar()
         if frame is None:
             return "❌ No pude ver tu pantalla."
-        lista = pantalla.objetivos(frame)
-        if not lista:
-            return "🖱️ No encontré nada que se pueda tocar en tu pantalla."
-
+        lista = pantalla.detectados(frame)
         atajo = pantalla.objetivo_por_texto(instruccion, lista)
         if atajo:
             objetivo, accion = atajo
@@ -38,9 +35,9 @@ class Interaccion:
             return "🖱️ No encontré ese texto en tu pantalla y no hay modelo de visión para buscarlo."
         else:
             try:
-                bruto = consultar_modelo(pantalla.pedido(instruccion, lista), pantalla.imagenes(frame, lista),
+                bruto = consultar_modelo(pantalla.pedido(instruccion), pantalla.imagenes(frame),
                                          pantalla.SISTEMA, pantalla.ESQUEMA)
-                pasos, respuesta = pantalla.leer_plan(bruto, lista)
+                pasos, respuesta = pantalla.leer_plan(bruto, frame, lista)
             except Exception as e:
                 logger.error(f"Interacción: {type(e).__name__}: {e}")
                 return f"❌ El modelo no pudo decidir qué tocar: {e}"
