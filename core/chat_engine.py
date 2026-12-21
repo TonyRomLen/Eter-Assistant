@@ -257,6 +257,10 @@ class ChatEngine(QObject):
             return self._cambiar_modo_por_texto(nombre_modo)
 
         en_codigo = self._modo_actual() == OllamaMode.CODIGO
+        # Modo ayudante (sin charla): "cierra / presiona / toca / abre / pícale X" es usar el mouse
+        if not self.modo_charla and not en_codigo and intent_router.es_clic_directo(text):
+            logger.info(f"🎯 Ayudante → clic directo ← '{text[:120]}'")
+            return self._ejecutar_intencion("interactuar", text)
         comando = intent_router.detectar_comando(text)
         if comando and not (en_codigo and intent_router.es_programacion(text, comando)):
             logger.info(f"🎯 Comando: {comando} ← '{text[:120]}'")

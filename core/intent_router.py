@@ -356,6 +356,29 @@ _INTERACCION = re.compile(
 )
 
 
+_CLIC_DIRECTO = re.compile(
+    r"^(?:(?:eter|oye|por favor|porfa)\s+)*"
+    r"(?:(?:cierra|presiona|toca|abre|pica|pique|pica|picha|piche|pulsa|oprime|aprieta|apachurra|selecciona|"
+    r"minimiza|maximiza|cliquea|clickea|clikea)(?:le|la|lo|me|las|los)?|piquele|abrir|cerrar|"
+    r"(?:dale|da|haz|hazle|has|dame)\s+(?:un\s+)?(?:doble\s+)?(?:clic|click|clik)|(?:doble\s+)?(?:clic|click|clik))\b"
+)
+
+
+def es_clic_directo(t: str) -> bool:
+    """
+    Modo ayudante: "cierra/presiona/toca/abre/pícale... X" va directo al mouse, sin buscar.
+    No cuenta si pide buscar, ni "abre 2" (resultado de una búsqueda), ni música ("toca una canción").
+    """
+    t = normalizar(limpiar(t))
+    if not _CLIC_DIRECTO.search(t) or re.search(r"\bbusca\w*\b", t):
+        return False
+    if re.search(r"\babre\w*\s+(?:el\s+)?(?:numero\s+|resultado\s+)?\d+$", t):
+        return False
+    if re.search(r"\btoca\w*\b.*\b(?:cancion|canciones|musica|rola|tema|disco|album|playlist)\b", t):
+        return False
+    return True
+
+
 def es_interaccion(t: str) -> bool:
     """¿Pide usar el mouse sobre algo de la pantalla? (t ya normalizado)"""
     return bool(_INTERACCION.search(t))
