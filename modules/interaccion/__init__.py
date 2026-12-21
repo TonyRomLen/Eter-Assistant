@@ -8,6 +8,8 @@ Módulo de interacción: Éter usa tu mouse y teclado sobre lo que hay en pantal
 4. Se ejecutan los pasos. Lo peligroso (borrar, pagar, enviar...) solo si lo pediste.
 """
 
+import time
+
 from utils.logger import logger
 from modules.vision import comun
 from . import pantalla
@@ -41,6 +43,15 @@ class Interaccion:
             except Exception as e:
                 logger.error(f"Interacción: {type(e).__name__}: {e}")
                 return f"❌ El modelo no pudo decidir qué tocar: {e}"
+            pasos = [(accion, self._precisar(objetivo, frame, lista, consultar_modelo), texto)
+                     for accion, objetivo, texto in pasos]
+
+        alto = frame.shape[0]
+        pasos = [("clic" if accion == "doble_clic" and objetivo and pantalla.es_barra_de_tareas(objetivo.centro[1], alto)
+                  else accion, objetivo, texto) for accion, objetivo, texto in pasos]
+        for accion, objetivo, texto in pasos:
+            logger.info(f"Interacción: {accion} {objetivo.describir() if objetivo else texto} "
+                        f"en {objetivo.centro if objetivo else '-'}")
 
         if not pasos:
             return f"🖱️ No hice nada: {respuesta or 'no encontré eso en tu pantalla.'}"
@@ -59,7 +70,34 @@ class Interaccion:
             hechos.append("🛑 paré: llevaste el mouse a una esquina")
         finally:
             estado("")
+
+        # ¿Pasó algo? (la captura no incluye las ventanas de Éter ni el cursor)
+        time.sleep(1.2)
+        movido = pantalla.cambio(frame, self.capturar())
+        logger.info(f"Interacción: cambió {movido:.1%} de la pantalla")
+        if movido < 0.003:
+            return ("🖱️ " + "; ".join(hechos) + ", pero no vi que cambiara nada en tu pantalla. "
+                    "Quizá no le atiné: dime el nombre exacto o dónde está (arriba, en la barra de tareas…).")
         return "🖱️ " + "; ".join(hechos) + "." + (f"\n\n{respuesta}" if respuesta else "")
+
+    @staticmethod
+    def _precisar(objetivo, frame, lista, consultar_modelo):
+        """Segundo vistazo con zoom alrededor del punto del modelo; luego tus algoritmos lo centran."""
+        if objetivo is None or objetivo.tipo != "punto":
+            return objetivo
+        x, y = objetivo.centro
+        caja = pantalla.recorte(frame, x, y)
+        try:
+            bruto = consultar_modelo(pantalla.pedido_zoom(objetivo.texto), pantalla.imagen_recorte(frame, caja),
+                                     pantalla.SISTEMA_ZOOM, pantalla.ESQUEMA_ZOOM)
+            punto = pantalla.leer_zoom(bruto, caja)
+        except Exception as e:
+            logger.warning(f"Interacción: el zoom falló ({e}); uso el primer punto")
+            punto = None
+        if punto:
+            logger.info(f"Interacción: zoom {objetivo.texto!r}: ({x}, {y}) → ({punto[0]:.0f}, {punto[1]:.0f})")
+            objetivo = pantalla.Objetivo((int(punto[0]), int(punto[1]), 1, 1), objetivo.texto, "punto")
+        return pantalla.ajustar(objetivo, lista, frame)
 
     @staticmethod
     def _hacer(acciones, accion, objetivo, texto):
