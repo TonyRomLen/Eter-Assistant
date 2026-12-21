@@ -857,9 +857,7 @@ class ChatEngine(QObject):
         query = intent_router.extraer_youtube(text)
         if not query:
             return "❌ ¿Qué quieres buscar en YouTube?"
-        if re.search(r"\bm[uú]sica\b", text.lower()):
-            return self.system.play_music(query)
-        return self.system.play_youtube(query)
+        return self._handle_interaccion(text, musica=query)
 
     def _handle_web_search(self, text, query=None, comparar=False):
         """
@@ -1064,8 +1062,9 @@ class ChatEngine(QObject):
         threading.Thread(target=_buscar, daemon=True, name="BuscaArchivos").start()
         return None
 
-    def _handle_interaccion(self, text):
-        """Usa el mouse sobre la pantalla; el modelo de visión elige qué tocar."""
+    def _handle_interaccion(self, text, musica=None):
+        """Usa el mouse sobre la pantalla; el modelo de visión elige qué tocar.
+        musica="consulta": antes la busca en YouTube con Opera y luego le pica a un resultado."""
         modelo = ollama_service.modelos["vision"] or MODELOS_DEFECTO["vision"]
         tiene_vision = "vision" in ollama_service.capacidades(modelo)
 
@@ -1086,8 +1085,16 @@ class ChatEngine(QObject):
 
         def _hacer():
             try:
-                texto = self.interaccion.ejecutar(text, consultar if tiene_vision else None,
-                                                  estado=self.signal_estado.emit)
+                if musica is not None:
+                    from modules.interaccion import musica as yt
+                    if tiene_vision:
+                        texto = yt.reproducir(musica, self.interaccion, consultar, estado=self.signal_estado.emit)
+                    else:
+                        texto = (f"🎵 Abrí la búsqueda de «{musica}» en YouTube con {yt.abrir(yt.url_busqueda(musica))}; "
+                                 f"para picarle solo necesito un modelo de visión (`usa el modelo qwen3.5 para visión`).")
+                else:
+                    texto = self.interaccion.ejecutar(text, consultar if tiene_vision else None,
+                                                      estado=self.signal_estado.emit)
             except Exception as e:
                 logger.error(f"Interacción: {type(e).__name__}: {e}")
                 texto = f"❌ No pude hacerlo: {e}"
@@ -1185,7 +1192,7 @@ class ChatEngine(QObject):
 💻 **Código con Qwen:** `modo código` / `modo comandos` para salir
 🎛️ **Nivel de búsqueda:** `modo rápido` (3 páginas) / `modo inteligente` (6) / `modo profundo` (15+)
 🔊 **Volumen:** `subir volumen` / `bajar volumen` / `volumen 50`
-▶️ **YouTube:** `reproduce [música]`
+▶️ **Música (YouTube en Opera, le pica a un resultado):** `pon [canción]` / `reproduce una playlist de [algo]` / `busca rolas de [artista]`
 🎭 **Ventanas:** `ventanas` / `plantillas`
 🌐 **Web:** `busca [término]` / `busca [término] en google` / `abre youtube` / `abre ejemplo.com`
 🔬 **Visión:**

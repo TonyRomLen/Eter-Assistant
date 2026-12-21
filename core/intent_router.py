@@ -261,11 +261,15 @@ def extraer_busqueda_web(texto: str):
 
 
 def extraer_youtube(texto: str) -> str:
-    return _quitar(
-        rf"^{_ABRIR}|^(?:reproduce|reproducir|ponme|pon|toca)\b|\b{_BUSCAR}"
-        r"|\b(?:en )?youtube\b(?: y\b)?|\b(?:la |el |un |una )?(?:musica|videos?|cancion)\b(?: del?\b)?",
-        limpiar(texto),
+    texto = _quitar(r"^(?:(?:[ée]ter|oye|por favor|porfa)\b[\s,]*)+", limpiar(texto))
+    texto = _quitar(
+        rf"^{_ABRIR}|^(?:reproduce|reproducir|reproduceme|ponme|pon a sonar|pon|tocame|toca|quiero (?:o[ií]r|escuchar)"
+        rf"|escuchemos|o[ií]r|escuchar)\b|^{_BUSCAR}"
+        r"|\b(?:en )?(?:youtube|yt|opera|mi navegador)\b(?: y\b)?"
+        r"|\b(?:la |el |un |una |unas |unos |algo de )?(?:m[uú]sica|videos?|canci[oó]n(?:es)?|rolas?)\b(?: del?\b)?",
+        texto,
     )
+    return _quitar(r"^(?:algo de|la de|el de|la que dice|esa de|esta de)\s+", texto)
 
 
 def extraer_busqueda_archivos(texto: str) -> dict:
@@ -370,13 +374,37 @@ def es_clic_directo(t: str) -> bool:
     No cuenta si pide buscar, ni "abre 2" (resultado de una búsqueda), ni música ("toca una canción").
     """
     t = normalizar(limpiar(t))
-    if not _CLIC_DIRECTO.search(t) or re.search(r"\bbusca\w*\b", t):
+    if not _CLIC_DIRECTO.search(t) or re.search(r"\bbusca\w*\b", t) or es_musica(t):
+        return False
+    if re.match(r"(?:abre|abrir|abreme)\b", t) and extraer_url(t):     # "abre youtube", "abre ejemplo.com"
         return False
     if re.search(r"\babre\w*\s+(?:el\s+)?(?:numero\s+|resultado\s+)?\d+$", t):
         return False
     if re.search(r"\btoca\w*\b.*\b(?:cancion|canciones|musica|rola|tema|disco|album|playlist)\b", t):
         return False
     return True
+
+
+_MUSICAL = r"\b(?:musica|cancion(?:es)?|rolas?|playlists?|lista de reproduccion|album|disco|videos?|youtube|yt|mix)\b"
+
+
+def es_musica(t: str) -> bool:
+    """
+    "pon / ponme / reproduce / toca / quiero escuchar X" → música en YouTube.
+    "busca X" solo si habla de música o YouTube ("busca rolas de queen", "busca X en youtube").
+    (t ya normalizado)
+    """
+    t = re.sub(r"^(?:(?:eter|oye|por favor|porfa)\s+)+", "", t)
+    if re.match(r"(?:reproduce|reproducir|reproduceme|ponme|(?:quiero )?(?:oir|escuchar)|escuchemos|pon a sonar)\b", t):
+        return True
+    if re.match(r"(?:pon|toca|tocame)\s+(?!(?:el|la)\s+(?:volumen|tema|modo|alarma|boton|icono)\b)\S", t):
+        # "toca el botón de play" es clic; "toca bohemian rhapsody" o "toca la de queen" es música
+        if re.match(r"toca\w*\s+(?:el|al|a la|en|sobre|ese|esa|este|esta)\s", t) and not re.search(_MUSICAL, t):
+            return False
+        return not re.match(r"pon\s+(?:(?:el|la|un|una)\s+)?(?:modo|tema|volumen|alarma|recordatorio)\b", t)
+    if re.match(rf"(?:{_BUSCAR})", t) and re.search(_MUSICAL, t):
+        return not re.search(_ARCHIVO, t) or "youtube" in t
+    return False
 
 
 def es_interaccion(t: str) -> bool:
@@ -445,14 +473,8 @@ def detectar_comando(texto: str):
     if es_interaccion(t):
         return "interactuar"
 
-    # --- YouTube / música ---
-    if re.match(r"(?:reproduce|reproducir)\b", t):
-        return "youtube"
-    if re.match(r"(?:pon|ponme|toca)\b", t) and re.search(
-        r"\b(?:musica|cancion|videos?|youtube)\b", t
-    ):
-        return "youtube"
-    if "youtube" in t and re.match(rf"(?:{_BUSCAR}|{_ABRIR}.*\b{_BUSCAR})", t):
+    # --- YouTube / música (se busca en Opera y le pica a un resultado) ---
+    if es_musica(t):
         return "youtube"
 
     # --- Búsquedas ---

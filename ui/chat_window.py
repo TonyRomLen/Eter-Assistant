@@ -267,7 +267,7 @@ class ChatWindow(QMainWindow):
             "🔊 **Volumen:**\n"
             "• `subir volumen` / `bajar volumen` / `silenciar`\n\n"
             "▶️ **YouTube:**\n"
-            "• `reproduce [música]`\n\n"
+            "• `pon [canción]` / `reproduce una playlist de [algo]` (Opera)\n\n"
             "🎭 **Ventanas:**\n"
             "• `ventanas` / `plantillas`\n\n"
             "🌐 **Búsqueda web:**\n"
