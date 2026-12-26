@@ -30,6 +30,7 @@ class EterApplication:
 
         # Cerrar la ventana de búsqueda al salir
         self.app.aboutToQuit.connect(self.window.chat_engine.smart_responder.cerrar)
+        self.app.aboutToQuit.connect(self.window.hologramas.close)      # apaga la cámara
 
         logger.info("=== ETER INICIADO ===")
 

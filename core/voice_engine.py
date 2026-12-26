@@ -68,11 +68,45 @@ ESPERA_ATENCION = 7     # segundos que espera a que hables después de "Éter"
 
 def es_llamado_de_atencion(texto):
     return bool(_ATENCION.fullmatch(_normalizar(texto)))
+
+
+def me_hablan_por_nombre(texto):
+    """'Éter, pausa la música' → True (empieza con su nombre)."""
+    return bool(re.match(rf"{_NOMBRE}\b", _normalizar(texto)))
+
+
+class _Medidor:
+    """Cuánto suena la salida de audio de Windows (música, videos). Solo lee el nivel."""
+    def __init__(self):
+        self._m = None
+
+    def pico(self, muestras=4):
+        try:
+            if self._m is None:
+                import comtypes
+                from ctypes import POINTER, cast
+                from comtypes import CLSCTX_ALL
+                from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+                comtypes.CoInitialize()
+                d = AudioUtilities.GetSpeakers()
+                self._m = cast(d.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None),
+                               POINTER(IAudioMeterInformation))
+            valores = []
+            for _ in range(muestras):
+                valores.append(self._m.GetPeakValue())
+                time.sleep(0.04)
+            return max(valores)
+        except Exception as e:
+            logger.debug(f"Voz: no pude medir la salida de audio ({e})")
+            return 0.0
+
+
+UMBRAL_MUSICA = 0.02        # pico de salida a partir del cual "algo está sonando"
 # Pistas para Whisper y órdenes cortas que se corrigen si se oyeron casi iguales
-PISTAS = ("Éter, Jarvis, modo ayudante, modo charla, tema actual, archivo local, dale clic, "
-          "volumen, ventanas, pantalla, modelos")
+PISTAS = ("Éter, Jarvis, modo juego, modo cámara, modo ayudante, modo charla, tema actual, archivo local, dale clic, "
+          "volumen, ventanas, pantalla, modelos, crea un holograma, cubo, pirámide, cilindro, prisma, octaedro")
 ORDENES = (
-    "modo jarvis", "adios jarvis", "eter ayudante", "modo ayudante", "modo charla", "modo comandos",
+    "modo jarvis", "adios jarvis", "modo juego", "quita el modo juego", "modo camara", "quita el modo camara", "eter ayudante", "modo ayudante", "modo charla", "modo comandos",
     "tema actual", "nuevo tema", "modelos", "ventanas", "plantillas", "describe mi pantalla",
     "sube el volumen", "baja el volumen", "silenciar", "deja de escuchar", "ayuda", "limpiar chat",
 )
@@ -131,6 +165,7 @@ class VoiceEngine(QObject):
     texto_reconocido = Signal(str)
     estado = Signal(str)        # "escuchando", "entendiendo", "hablando", "apagado"
     interrumpido = Signal()     # le dijeron "Éter, para"
+    frase = Signal(str)         # la que empieza a decir ahora (subtítulos del modo juego)
 
     def __init__(self, chat_engine=None, chat_window=None):
         super().__init__()
@@ -163,6 +198,10 @@ class VoiceEngine(QObject):
         self._estado = "apagado"
         self._ultimo_dicho = ""
         self._pausa = threading.Event()     # puesta: la voz espera (le dijiste "Éter")
+        self._medidor = _Medidor()
+        self._fin_habla = 0.0               # cuándo dejó de hablar (el eco tarda en irse)
+        self._llamado_hasta = 0.0           # tras un "Éter" a secas, lo siguiente va sin nombre
+        self.solo_por_nombre = False        # modo juego: narras un video, solo cuenta lo que empieza con "Éter"
 
         logger.info(f"VoiceEngine local: whisper={HAS_WHISPER}, piper={HAS_PIPER}, voz={self.VOZ}")
 
@@ -233,6 +272,7 @@ class VoiceEngine(QObject):
                 trozos = [c.audio_int16_array for c in voz.synthesize(frase, config)]
                 if not trozos or stop.is_set():
                     continue
+                self.frase.emit(frase)
                 audio, desde = np.concatenate(trozos), 0
                 while desde < len(audio) and not stop.is_set():
                     # Espera mientras está en pausa ("Éter": te está escuchando)
@@ -317,8 +357,8 @@ class VoiceEngine(QObject):
         norm = _normalizar(texto)
         # "Éter" a secas a veces lo inventa del silencio (por las pistas); mientras habla sí cuenta:
         # en el peor caso pausa unos segundos y sigue
-        if self._speaking and es_llamado_de_atencion(texto):
-            return texto
+        if es_llamado_de_atencion(texto) and self._hay_sonido(False):
+            return texto            # con sonido de fondo, "Éter" es la llave para que te escuche
         return "" if _ALUCINACIONES.fullmatch(norm) else corregir(texto)
 
     def start(self):
@@ -406,6 +446,23 @@ class VoiceEngine(QObject):
             self._emitir("hablando")
         return ""
 
+    @property
+    def _speaking(self):
+        return self.__speaking
+
+    @_speaking.setter
+    def _speaking(self, valor):
+        if getattr(self, "_VoiceEngine__speaking", False) and not valor:
+            self._fin_habla = time.time()
+        self.__speaking = valor
+
+    COLA_ECO = 2.5          # segundos tras hablar en que el micrófono aún puede oír su voz
+
+    def _hay_sonido(self, hablando):
+        """¿Éter habla, acaba de hablar o suena algo (música, video) por las bocinas?"""
+        return (hablando or self._speaking or time.time() - self._fin_habla < self.COLA_ECO
+                or self._medidor.pico() > UMBRAL_MUSICA)
+
     def _listen_loop(self):
         try:
             self._cargar_whisper()
@@ -435,6 +492,19 @@ class VoiceEngine(QObject):
                 if not hablando and not self._speaking:
                     self._emitir("escuchando")
                 if not texto:
+                    continue
+                llamado_abierto = time.time() < self._llamado_hasta
+                if not llamado_abierto and not me_hablan_por_nombre(texto) and (self.solo_por_nombre or self._hay_sonido(hablando)):
+                    # Habla ella, acaba de hablar o suena música: el micrófono oye las bocinas.
+                    # Sin "Éter" al principio no cuenta (ni "detente" suelto, que podría ser su voz).
+                    logger.info(f"Voz: ignoré '{texto[:40]}' (hay sonido y no empezó con «Éter»)")
+                    continue
+                self._llamado_hasta = 0.0
+                if not (hablando or self._speaking) and es_llamado_de_atencion(texto):
+                    # "Éter" a secas sin que ella hable (p. ej. con música): te escucha lo que sigue
+                    logger.info("Voz: 'Éter' → te escucho")
+                    self._llamado_hasta = time.time() + ESPERA_ATENCION
+                    self._emitir("escuchando")
                     continue
                 if es_orden_de_parar(texto, tolerante=hablando or self._speaking):
                     logger.info(f"Voz: '{texto}' → me callo")

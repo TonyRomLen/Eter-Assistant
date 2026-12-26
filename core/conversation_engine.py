@@ -8,6 +8,7 @@ Motor de Conversación de Éter
 ✅ v4.1: Soporta modo VISION. Nunca rechaza peticiones.
 """
 
+import re
 from datetime import datetime
 from collections import deque
 from typing import Optional, Callable
@@ -36,6 +37,12 @@ RIGOR_TECNICO = """
 """
 
 
+# En el modo juego todo se dice en voz alta y sale en un video. Corto a propósito: sin tarjeta de video se lee despacio
+SISTEMA_JUEGO = """Eres Éter, el asistente con voz de tu usuario, que está jugando y grabando un video. Tuteas, eres sarcástico pero leal.
+Contesta en español de México, hablado, en una o dos frases cortas (máximo 35 palabras), sin listas, símbolos ni emojis.
+No inventes datos: si no estás seguro de algo del juego, dilo y ofrece buscarlo."""
+
+
 class ConversationEngine:
     """
     Motor de conversación con Ollama.
@@ -47,6 +54,7 @@ class ConversationEngine:
         self.historial = deque(maxlen=20)
         self.historial_codigo = deque(maxlen=12)  # aparte, para no mezclar con la charla
         self.modo_actual = OllamaMode.INTELIGENTE  # por defecto
+        self.juego = False                          # modo juego: respuestas de una o dos frases
 
         self.ollama_disponible = ollama_service.check_disponible()
 
@@ -79,8 +87,13 @@ class ConversationEngine:
     # ============================================================
     # SYSTEM PROMPT
     # ============================================================
+    def system_juego(self) -> str:
+        return SISTEMA_JUEGO
+
     def _construir_system_prompt(self, modo: OllamaMode) -> str:
         """Construye el system prompt según el modo."""
+        if self.juego and modo in (OllamaMode.RAPIDO, OllamaMode.INTELIGENTE):
+            return self.system_juego()
         personalidad = "base"
         ram = 50
         if self.personality:
@@ -276,6 +289,11 @@ No inventes datos. Si no sabes, lo dices.
         if modo_usado == OllamaMode.CODIGO:
             while previos and sum(len(m["content"]) for m in previos) > MAX_HISTORIAL_CODIGO:
                 previos.pop(0)
+        if self.juego and modo_usado in (OllamaMode.RAPIDO, OllamaMode.INTELIGENTE):
+            previos = previos[-4:]
+            extra.setdefault("largo", 130)
+            if re.search(r"\b(?:hora|d[ií]a|fecha)\b", texto_usuario.lower()):
+                contexto_extra += datetime.now().strftime("\nAhora: %H:%M del %d/%m/%Y")
 
         ollama_service.encolar(
             prompt=texto_usuario,

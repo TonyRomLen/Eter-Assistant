@@ -15,6 +15,10 @@ from collections import deque
 
 from PySide6.QtCore import QObject, Signal, QMetaObject, Qt, Q_ARG, Slot
 
+from modules import hologramas
+from modules.agente import Agente
+from modules.agente.autocodigo import Autocodigo
+from modules.agente.herramientas import RAIZ, abrir_en_vscode
 from modules.file_search import FileSearch
 from modules.interaccion import Interaccion
 from modules.web_search import WebSearch
@@ -31,7 +35,7 @@ from core.personality_engine import PersonalityEngine
 from core.conversation_engine import ConversationEngine
 from core.latex_engine import latex_engine
 from core.smart_responder import ALCANCE, SmartResponder
-from core.ollama_service import MODELOS_DEFECTO, OllamaMode, ollama_service
+from core.ollama_service import MODELOS_DEFECTO, USOS, OllamaMode, ollama_service
 
 from utils.logger import logger
 
@@ -95,6 +99,7 @@ class ChatEngine(QObject):
         # 5. ConversationEngine (Ollama) con personalidad inyectada
         self.conversation = ConversationEngine(personality_engine=self.personality)
         self.modo_charla = False
+        self.agente = self._crear_agente()
 
         # Continuidad: tema sacado de los <h1> de las páginas leídas
         self.contexto = AnalizadorContexto()
@@ -213,6 +218,41 @@ class ChatEngine(QObject):
             logger.error(f"Error emitiendo signal_thinking_off: {e}")
 
     # ============================================================
+    # HOLOGRAMAS (cámara, gestos y figuras por voz)
+    # ============================================================
+    def _comando_holograma(self, text, en_codigo=False):
+        ventana = getattr(self.parent_window, "hologramas", None)
+        if ventana is None:
+            return None
+        abierto = ventana.activo()
+        if en_codigo and not abierto:
+            return None
+        orden = hologramas.interpretar(text, abierto)
+        if orden is None:
+            return None
+        logger.info(f"🔷 Hologramas: {orden} ← '{text[:80]}'")
+        ventana.consultar, ventana.prestar_gpu = self._consultar, ollama_service.prestar_gpu
+        if orden["orden"] == "cerrar":
+            ventana.close()
+            return "🔷 Hologramas cerrados, cámara apagada."
+        if orden["orden"] == "camara":
+            ventana.set_camara(orden["ver"])
+            if not orden["ver"]:
+                return "📷 Modo cámara apagado: vuelven los gestos y los letreros."
+        if orden["orden"] in ("abrir", "camara") or not abierto:
+            try:
+                ventana.abrir()
+            except Exception as e:
+                logger.exception(f"Hologramas: {e}")
+                return f"❌ No pude abrir los hologramas: {e}"
+            if orden["orden"] == "camara" or (ventana.camara and orden["orden"] == "abrir" and not abierto):
+                return "📷 Modo cámara listo: imagen limpia y todo por voz. Prueba «ponme el casco» o «crea un cubo»."
+            if orden["orden"] == "abrir":
+                return ("🔷 Hologramas encendidos; mira a la cámara un segundo. Di «Éter, crea un cubo»."
+                        if not abierto else "🔷 Ya están abiertos.")
+        return ventana.ordenar(orden)
+
+    # ============================================================
     # MODO CHARLA (legacy)
     # ============================================================
     def toggle_modo_charla(self, activo=None):
@@ -253,12 +293,35 @@ class ChatEngine(QObject):
         # ============================================================
         # COMANDOS EXPLÍCITOS (antes que cualquier frase suelta u Ollama)
         # ============================================================
+        if self.agente.activo:
+            if re.fullmatch(r"(?:eter )?(?:para|parale|detente|cancela|cancelalo|alto|basta|ya no)(?: (?:el|ese|la|esa) (?:encargo|tarea))?",
+                            intent_router.normalizar(intent_router.limpiar(text)).strip(" .!")):
+                self.agente.cancelar()
+                return "🛑 Va, paro en cuanto acabe este paso."
+            if self.agente.esperando:       # contestó lo que le pregunté
+                self.agente.responder(text)
+                return None
+        mejora = intent_router.orden_mejora(text)
+        if mejora:
+            return self._handle_mejora(*mejora)
+        juego = intent_router.orden_juego(text)
+        if juego and getattr(self.parent_window, "juego", None) is not None:
+            modo_juego = self.parent_window.juego
+            return modo_juego.activar(juego) if juego["orden"] == "poner" else modo_juego.desactivar()
         nombre_modo = intent_router.detectar_modo(text)
         if nombre_modo:
             return self._cambiar_modo_por_texto(nombre_modo)
 
         en_codigo = self._modo_actual() == OllamaMode.CODIGO
+        respuesta = self._comando_holograma(text, en_codigo)    # antes que música y clics: «pon un cubo», «cierra…»
+        if respuesta:
+            return respuesta
+        if intent_router.es_encargo(text, estricto=en_codigo):
+            return self._handle_encargo(text)
         # Modo ayudante (sin charla): "cierra / presiona / toca / abre / pícale X" es usar el mouse
+        if not self.modo_charla and not en_codigo and intent_router.es_tarea_por_pasos(text):
+            logger.info(f"🎯 Ayudante → tarea por pasos ← '{text[:120]}'")
+            return self._handle_interaccion(text, tarea=True)
         if not self.modo_charla and not en_codigo and intent_router.es_clic_directo(text):
             logger.info(f"🎯 Ayudante → clic directo ← '{text[:120]}'")
             return self._ejecutar_intencion("interactuar", text)
@@ -475,7 +538,16 @@ class ChatEngine(QObject):
                 return f"🔊 Volumen actual: {vol}%" if vol is not None else "❌ No se pudo obtener el volumen"
         elif intencion == "youtube":
             return self._handle_youtube(text)
+        elif intencion == "multimedia":
+            return self._handle_multimedia(text)
         elif intencion == "buscar_web":
+            consulta, _ = intent_router.extraer_busqueda_web(text)
+            pregunta = intent_router.parece_pregunta(text) or intent_router.es_pregunta(consulta or "")
+            if not self.modo_charla and not pregunta:
+                # Modo ayudante: "busca X" abre tu navegador y lo busca ahí; solo las preguntas
+                # (¿qué?, ¿cómo?, ¿dónde?…) se investigan y resumen
+                return self._handle_interaccion(
+                    f"Abre mi navegador y busca «{consulta or text}»", tarea=True)
             return self._handle_web_search(text)
         elif intencion == "analizar_enlaces":
             return self._handle_analizar_enlaces(text)
@@ -525,14 +597,40 @@ class ChatEngine(QObject):
             return self._handle_window_search(text)
 
         # SIN INTENCIÓN: en modo charla conversa Ollama; si no, buscar y resumir
+        elif self.juego and intent_router.pregunta_de_datos(text):
+            # De memoria, los modelos locales se inventan las recetas y los datos de los juegos
+            return self._handle_web_search(text, query=self._con_juego(intent_router.limpiar(text)))
         elif self.modo_charla:
             self._responder_con_ollama(texto_original=text)
             return None
         elif intent_router.es_saludo(text):
             return ("👋 Aquí ando, bro. Pregúntame algo y lo investigo, "
                     "o escribe `modo charla` si quieres platicar.")
-        else:
+        elif intent_router.parece_pregunta(text):
             return self._handle_web_search(text, query=intent_router.limpiar(text))
+        else:
+            # Modo ayudante: solo se investiga lo que es pregunta (¿qué?, ¿cómo?, ¿dónde?…).
+            # Así una frase suelta (o la letra de la canción que oyó el micrófono) no dispara búsquedas.
+            return ("🛠️ No entendí qué hago con eso. Pídeme algo (`abre…`, `busca…`, `pícale a…`, `pon…`) "
+                    "o pregúntame con ¿qué?, ¿cómo?, ¿dónde?… y lo investigo.")
+
+    # ============================================================
+    # MODO JUEGO (la ventana y OBS están en ui/modo_juego.py)
+    # ============================================================
+    juego = False
+
+    def set_juego(self, activo):
+        self.juego = self.conversation.juego = activo
+        navegador = self.smart_responder.navegador
+        navegador.discreto = activo
+        if activo:
+            navegador.preparar()
+
+    def _con_juego(self, pregunta):
+        """'cómo hago una mesa de encantamientos' -> '… Minecraft', si es lo que tienes en pantalla."""
+        from ui.modo_juego import juego_en_pantalla
+        nombre = juego_en_pantalla()
+        return pregunta if not nombre or nombre.lower() in pregunta.lower() else f"{pregunta} {nombre}"
 
     # ============================================================
     # VISIÓN
@@ -753,13 +851,13 @@ class ChatEngine(QObject):
         instalados = ollama_service.listar_modelos()
         if not instalados:
             return "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?"
-        usos = {"general": "charla y búsquedas", "codigo": "código", "vision": "contexto de imágenes"}
         lineas = []
         for m in instalados:
-            activo = ", ".join(usos[r] for r, x in ollama_service.modelos.items() if x == m)
+            activo = ", ".join(USOS[r] for r, x in ollama_service.modelos.items() if x == m)
             lineas.append(f"• `{m}`" + (f" ← **{activo}**" if activo else ""))
         return ("🧠 **Modelos instalados**\n\n" + "\n".join(lineas)
-                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código` / `... para visión`"
+                + "\n\nCambiar: `usa el modelo qwen3.5` / `usa el modelo X para código` / `... para visión` / "
+                "`... para el modo profundo` / `... para encargos` / `... para música` / `... para relevo`"
                 "\nProbar: `compara modelos: [pregunta]`")
 
     def _cambiar_modelo(self, nombre, rol):
@@ -771,12 +869,10 @@ class ChatEngine(QObject):
                     if instalados else "⚠️ No pude consultar los modelos. ¿Está corriendo Ollama?")
         if len(opciones) > 1:
             return "🧠 ¿Cuál de estos? " + ", ".join(f"`{m}`" for m in opciones)
-        if rol == "vision" and "vision" not in ollama_service.capacidades(opciones[0]):
+        if rol in ("vision", "musica") and "vision" not in ollama_service.capacidades(opciones[0]):
             return f"❌ `{opciones[0]}` no puede ver imágenes."
         ollama_service.cambiar_modelo(rol, opciones[0])
-        uso = {"general": "charla y búsquedas", "codigo": "el modo código",
-               "vision": "el contexto de imágenes"}[rol]
-        return f"🧠 Ahora uso **{opciones[0]}** para {uso}. La primera respuesta tarda más, mientras carga."
+        return f"🧠 Ahora uso **{opciones[0]}** para {USOS[rol]}. La primera respuesta tarda más, mientras carga."
 
     def _comparar_modelos(self, pedido, contexto, modo):
         """La misma pregunta y los mismos datos para cada modelo, uno tras otro."""
@@ -854,6 +950,15 @@ class ChatEngine(QObject):
     # ============================================================
     # MANEJADORES (YOUTUBE, WEB, ETC.)
     # ============================================================
+    def _handle_multimedia(self, text):
+        """Tecla multimedia de Windows: la entienden YouTube en el navegador, Spotify y casi cualquier reproductor."""
+        import ctypes
+        accion = intent_router.multimedia(text) or "pausa"
+        tecla = {"pausa": 0xB3, "siguiente": 0xB0, "anterior": 0xB1}[accion]   # VK_MEDIA_*
+        ctypes.windll.user32.keybd_event(tecla, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(tecla, 0, 2, 0)                   # KEYEVENTF_KEYUP
+        return {"pausa": "⏯️ Pausa / play.", "siguiente": "⏭️ Siguiente.", "anterior": "⏮️ Anterior."}[accion]
+
     def _handle_youtube(self, text):
         query = intent_router.extraer_youtube(text)
         if not query:
@@ -880,7 +985,7 @@ class ChatEngine(QObject):
         if motor:
             return self.web_search.search(query, engine=motor)
 
-        modo = self._modo_busqueda()
+        modo = OllamaMode.RAPIDO if self.juego else self._modo_busqueda()
         # La búsqueda es un tema nuevo: no arrastrar el contexto anterior
         self.context["entidad_actual"] = None
         self.context["tema_actual"] = None
@@ -897,6 +1002,10 @@ class ChatEngine(QObject):
             if not info_cruda or len(info_cruda.strip()) < 50:
                 # Sin datos, Ollama solo podría inventar: abrir el navegador
                 logger.warning("SmartResponder: sin info → búsqueda en navegador")
+                if self.juego:          # abrir el navegador te sacaría de la partida
+                    self._enviar_al_chat(f"No pude averiguarlo. {self.smart_responder.ultimo_error}".strip(), "eter")
+                    self._desactivar_thinking()
+                    return
                 self._enviar_al_chat(
                     f"⚠️ {self.smart_responder.ultimo_error or 'No encontré información útil en la web.'}\n"
                     + self.web_search.search(query, engine="google")
@@ -918,7 +1027,8 @@ class ChatEngine(QObject):
                 f"{info_cruda}\n"
                 "-----"
             )
-            pedido = f"Usando solo los datos recopilados, responde a fondo: {query}\n{LARGO[modo]}"
+            pedido = (f"Usando solo los datos recopilados, contesta en una o dos frases cortas, con las cantidades exactas: {query}"
+                      if self.juego else f"Usando solo los datos recopilados, responde a fondo: {query}\n{LARGO[modo]}")
             if comparar:
                 self._comparar_modelos(pedido, contexto, modo)
                 return
@@ -1063,10 +1173,13 @@ class ChatEngine(QObject):
         threading.Thread(target=_buscar, daemon=True, name="BuscaArchivos").start()
         return None
 
-    def _handle_interaccion(self, text, musica=None):
+    def _handle_interaccion(self, text, musica=None, tarea=False):
         """Usa el mouse sobre la pantalla; el modelo de visión elige qué tocar.
-        musica="consulta": antes la busca en YouTube con Opera y luego le pica a un resultado."""
-        modelo = ollama_service.modelos["vision"] or MODELOS_DEFECTO["vision"]
+        musica="consulta": antes la busca en YouTube con Opera y luego le pica a un resultado.
+        tarea=True: varios pasos seguidos (abrir app, entrar, escribir en la barra…), mirando cada vez."""
+        modelo = ollama_service.modelos["musica"] if musica is not None else ""
+        if not modelo or "vision" not in ollama_service.capacidades(modelo):
+            modelo = ollama_service.modelos["vision"] or MODELOS_DEFECTO["vision"]
         tiene_vision = "vision" in ollama_service.capacidades(modelo)
 
         def consultar(prompt, imagenes, sistema, esquema):
@@ -1093,6 +1206,10 @@ class ChatEngine(QObject):
                     else:
                         texto = (f"🎵 Abrí la búsqueda de «{musica}» en YouTube con {yt.abrir(yt.url_busqueda(musica))}; "
                                  f"para picarle solo necesito un modelo de visión (`usa el modelo qwen3.5 para visión`).")
+                elif tarea and tiene_vision:
+                    texto = self.interaccion.tarea(text, consultar, estado=self.signal_estado.emit)
+                elif tarea:
+                    texto = "🖱️ Para hacer varios pasos en tu pantalla necesito un modelo de visión (`usa el modelo qwen3.5 para visión`)."
                 else:
                     texto = self.interaccion.ejecutar(text, consultar if tiene_vision else None,
                                                       estado=self.signal_estado.emit)
@@ -1104,6 +1221,78 @@ class ChatEngine(QObject):
 
         self._activar_thinking()
         threading.Thread(target=_hacer, daemon=True, name="Interaccion").start()
+        return None
+
+    # ============================================================
+    # ENCARGOS: Éter deduce los pasos
+    # ============================================================
+    def _consultar(self, prompt, sistema, rol="general", esquema=None, largo=None, imagenes=None):
+        """
+        Pregunta a un modelo y espera la respuesta. Nunca desde el hilo de la interfaz.
+        rol "textos": los de un encargo; los escribe el mismo que lo planea, para no cambiar de modelo a medio camino.
+        """
+        quien = "planes" if rol == "textos" else rol
+        modelo = ollama_service.modelos.get(quien) or MODELOS_DEFECTO[quien]
+        modo = {"codigo": OllamaMode.CODIGO, "vision": OllamaMode.VISION, "planes": OllamaMode.VISION}.get(rol, OllamaMode.INTELIGENTE)
+        listo, caja = threading.Event(), {}
+        ollama_service.encolar(
+            prompt=prompt, system_prompt=sistema, modo=modo, modelo=modelo, imagenes=imagenes, formato=esquema,
+            largo=largo, etiqueta="encargo",
+            callback_exito=lambda r: (caja.update(ok=r), listo.set()),
+            callback_error=lambda e: (caja.update(error=e), listo.set()),
+        )
+        if not listo.wait(600):
+            raise TimeoutError("el modelo tardó demasiado")
+        if "error" in caja:
+            raise RuntimeError(caja["error"])
+        return caja["ok"]
+
+    def _crear_agente(self):
+        def pantalla(instruccion):
+            if "vision" not in ollama_service.capacidades(ollama_service.modelos["vision"] or MODELOS_DEFECTO["vision"]):
+                return "no pude: hace falta un modelo de visión"
+            return self.interaccion.tarea(
+                instruccion, lambda p, imagenes, sistema, esquema: self._consultar(p, sistema, "vision", esquema, imagenes=imagenes),
+                estado=self.signal_estado.emit)
+
+        def investigar(consulta):
+            from core.smart_responder import RecolectorThread
+            return RecolectorThread(query=consulta, modo=OllamaMode.RAPIDO, navegador=self.smart_responder.navegador)._recolectar()
+
+        return Agente(self._consultar, self._enviar_al_chat, archivos=self.file_search, investigar=investigar, pantalla=pantalla)
+
+    def _handle_mejora(self, accion, numero):
+        """Lo que decides tú sobre las mejoras que Éter propuso a su código. El agente no puede llegar aquí."""
+        auto = Autocodigo(self.agente.opciones.get("raiz", RAIZ), None)
+        if accion == "lista":
+            return auto.listar()
+        if accion == "muestra":
+            rutas = auto.rutas_para_ver(numero)
+            if not rutas:
+                return f"❌ No existe la mejora {numero}. Di `muestra las mejoras`."
+            original, propuesta, informe = rutas
+            threading.Thread(target=lambda: (abrir_en_vscode(informe), abrir_en_vscode("--diff", original, propuesta)), daemon=True).start()
+            return f"🧪 Mejora {numero}: te abro el informe y la comparación en VSCode.\n📄 `{informe}`"
+        try:
+            return auto.decidir(accion, numero)
+        except Exception as e:
+            logger.error(f"Mejora {numero}: {type(e).__name__}: {e}")
+            return f"❌ No pude: {e}"
+
+    def _handle_encargo(self, text):
+        if self.agente.activo:
+            return "🧭 Sigo con el encargo anterior. Di `cancela` si quieres que lo deje."
+        self.agente.activo = True           # desde ya: el hilo tarda un instante en arrancar
+        logger.info(f"🎯 Encargo ← '{text[:120]}'")
+
+        def _hacer():
+            self._enviar_al_chat(self.agente.cumplir(text), "eter")
+            self._desactivar_thinking()
+
+        self._activar_thinking()
+        threading.Thread(target=_hacer, daemon=True, name="Encargo").start()
+        if self.voice_engine:               # que siga oyendo: puedes decirle "Éter, cancela" a la mitad
+            self.voice_engine.reanudar_escucha()
         return None
 
     def _handle_path(self, text):
@@ -1183,6 +1372,10 @@ class ChatEngine(QObject):
 
 🔮 **Modo JARVIS:** `modo jarvis` / `adiós jarvis` — Minimiza el chat, escucha, charla y te avisa si la pantalla cambia más del 95 %
    • `Éter, para` / `detente` — Se calla  • `Éter` — Pausa la voz y te escucha  • `Éter ayudante` — Deja de platicar y solo hace lo que pides
+🎮 **Modo juego (y OBS):** `modo juego` / `modo juego arriba a la izquierda` / `modo juego rápido` (usa la tarjeta de video) / `quita el modo juego` o Ctrl+Alt+J
+🔷 **Hologramas (cámara):** `abre los hologramas` / `crea un cubo rojo` / `hazme una espada` / `arma una pistola de manera exacta` / `desármalo` / `expórtalo a STL` / `panel de música` / `pon gravedad` / `muestra las medidas` / `modo cámara` (limpios, para tu video) / `ayuda de hologramas` / `cierra los hologramas`
+🧭 **Encargos (yo deduzco los pasos):** `crea un HTML y súbelo a tu carpeta de juegos` / `investiga X y guárdalo en un txt en mi escritorio` / `cancela`
+🧪 **Mejorarme:** `analiza tu módulo de voz y mejóralo` / `muestra las mejoras` / `aplica la mejora 1` / `deshaz la mejora 1`
 📁 **Archivos:** `archivo local V8` / `busca mis pdf de facturas` / `abre 1`
 🖱️ **Pantalla:** `dale clic a Guardar` / `abre la carpeta Descargas en mi pantalla` / `escribe hola en el buscador`
 ❓ **Preguntas:** escríbelas tal cual; busco, comparo y resumo

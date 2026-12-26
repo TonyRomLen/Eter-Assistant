@@ -153,14 +153,54 @@ def detectar_modo(texto: str):
             "programacion": "codigo"}.get(m.group(1), m.group(1))
 
 
-_ROLES = {"codigo": "codigo", "programar": "codigo", "vision": "vision", "imagenes": "vision"}
+_JUEGO = re.compile(
+    r"(?:(?:activa|activar|pon|ponte en|entra en|entra al?|inicia|enciende)(?: el| al)? )?modo (?:de )?(?:juego|juegos|fuego|gamer|gaming)"
+    r"(?P<tarjeta> rapido| con (?:la )?tarjeta(?: de video)?)?(?P<normal> normal| sin (?:la )?tarjeta(?: de video)?)?"
+    r"(?: (?P<alto>arriba|abajo))?(?: (?:a |en )?la (?P<lado>izquierda|derecha))?")      # «fuego»: así lo oye a veces Whisper
+_SALIR_JUEGO = re.compile(
+    r"(?:desactiva|desactivar|apaga|apagar|quita|quitar|termina|cierra|sal|salte|salir)(?: del?)?(?: el)? modo (?:de )?(?:juego|juegos|fuego|gamer|gaming)"
+    r"|modo (?:juego|fuego|gamer) (?:desactivado|apagado)")
+
+
+def orden_juego(texto: str):
+    """'modo juego arriba a la izquierda' -> {'orden': 'poner', 'abajo': False, 'derecha': False}; 'quita el modo juego' -> quitar; o None."""
+    t = normalizar(limpiar(texto)).replace(",", "")
+    if _SALIR_JUEGO.fullmatch(t):
+        return {"orden": "quitar"}
+    m = _JUEGO.fullmatch(t)
+    if not m:
+        return None
+    orden = {"orden": "poner"}
+    if m["alto"]:
+        orden["abajo"] = m["alto"] == "abajo"
+    if m["lado"]:
+        orden["derecha"] = m["lado"] == "derecha"
+    if m["tarjeta"] or m["normal"]:
+        orden["tarjeta"] = bool(m["tarjeta"])
+    return orden
+
+
+# Preguntas que son plática y no datos: «¿qué opinas?», «¿cómo te llamas?», «¿qué hacemos?»
+_PLATICA = re.compile(r"\b(?:tu|tus|te|ti|contigo|eres|estas|andas|crees|piensas|opinas|prefieres|quieres|ves|viste|sientes|dices|dirias|harias|"
+                      r"me ves|ves|hacemos|vamos|hora|dia es|fecha)\b")
+
+
+def pregunta_de_datos(texto: str) -> bool:
+    """'¿qué necesito para una mesa de encantamientos?' sí; '¿qué opinas de mi casa?' no."""
+    t = normalizar(limpiar(texto))
+    return parece_pregunta(texto) and len(t.split()) >= 4 and not _PLATICA.search(t)
+
+
+_ROLES = {"codigo": "codigo", "programar": "codigo", "vision": "vision", "imagenes": "vision", "clics": "vision", "profundo": "profundo", "musica": "musica", "relevo": "relevo",
+          "encargos": "planes", "planes": "planes", "figuras": "planes", "hologramas": "planes"}
 
 
 def extraer_modelo(texto: str):
     """'usa el modelo qwen3.5 para código' -> ('qwen3.5', 'codigo'), o None."""
     m = re.fullmatch(
         r"(?:usa|usar|pon|cambia|cambiar)(?: al?| el)* modelo (\S+)"
-        r"(?: (?:para|en)(?: el| la| las)? (?:modo )?(codigo|programar|vision|imagenes|charla|busquedas?|todo))?",
+        r"(?: (?:para|en)(?: el| la| las)? (?:modo )?("
+        r"codigo|programar|vision|imagenes|clics|musica|profundo|relevo|encargos|planes|figuras|hologramas|charla|busquedas?|todo))?",
         normalizar(limpiar(texto)))
     return (m.group(1), _ROLES.get(m.group(2), "general")) if m else None
 
@@ -191,6 +231,16 @@ def es_programacion(texto: str, comando: str) -> bool:
 
 def es_pregunta(texto: str) -> bool:
     return bool(_PREGUNTA.match(normalizar(limpiar(texto))))
+
+
+def parece_pregunta(texto: str) -> bool:
+    """Más amplio que es_pregunta: '¿…?', 'dime qué es…', 'investiga cómo…', 'busca dónde…'."""
+    if "¿" in texto or texto.rstrip().endswith("?"):
+        return True
+    t = normalizar(limpiar(texto))
+    return bool(_PREGUNTA.match(t) or re.match(
+        r"(?:dime|explica\w*|investiga\w*|averigua\w*|cuentame|sabes|busca\w*|quiero saber)\b.*?"
+        r"\b(?:que|quien(?:es)?|como|cuando|cuant[oa]s?|donde|cual(?:es)?|por ?que|si)\b", t))
 
 
 def es_saludo(texto: str) -> bool:
@@ -368,6 +418,69 @@ _CLIC_DIRECTO = re.compile(
 )
 
 
+_VERBO_TAREA = (r"(?:abre|abrir|abreme|entra|entrar|ve|vete|ir|inicia|busca|buscar|buscame|escribe|escribir|"
+                r"teclea|pon|ponme|reproduce|dale|da|pica|picale|pulsa|presiona|toca|haz|selecciona|elige|"
+                r"cierra|cambia|baja|sube|descarga|manda|envia|copia|pega)")
+_SIGUE = r"(?:,\s*|\s+)(?:y\s+(?:luego\s+|despues\s+|ya\s+)?|luego\s+|despues\s+|entonces\s+)"
+
+
+def es_tarea_por_pasos(t: str) -> bool:
+    """'abre mi navegador y busca X', 'entra a mi cuenta y luego pícale a…': dos o más acciones seguidas."""
+    t = normalizar(limpiar(t))
+    t = re.sub(r"^(?:eter\s+)", "", t)
+    if es_musica(t) and not re.search(rf"{_SIGUE}{_VERBO_TAREA}\b", t.split(" y ", 1)[-1] if " y " in t else ""):
+        return False
+    return bool(re.match(rf"{_VERBO_TAREA}\b", t) and re.search(rf"{_SIGUE}{_VERBO_TAREA}\b", t))
+
+
+_CREAR = r"(?:crea|crear|creame|crees|genera|generame|generes|haz|hazme|hagas|programa|programame|programes|disena|disename|arma|armame)"
+_ESCRIBIR = r"(?:escribe|escribeme|redacta|redactame|anota|investiga|busca|averigua|resume|haz|hazme)"
+_ARCHIVO_NUEVO = (r"(?:html|pagina(?: web)?|sitio web|archivos?|script|codigo|juegos?|juegito|videojuego|minijuego|carpetas?|txt|csv|css|"
+                  r"json|programa|calculadora|documento|nota)")
+_LLEVAR = (r"(?:guarda|guardes|mueve|muevas|copia|copies|sube|subas|pon|pongas|mete|metas|pasa|pases|manda|deja|dejes|lleva|abre|abras|"
+           r"escribe|anota)(?:l[oa]s?|me)?")
+_LUGAR = r"(?:carpetas?|escritorio|documentos|descargas|vs ?code|visual studio code|archivos?|txt|taller|directorio)"
+_CORTES = r"^(?:(?:eter|oye|por favor|porfa|ahora|puedes|podrias|quiero que|necesito que|me)\s+)*"
+
+
+def orden_mejora(texto: str):
+    """'aplica la mejora 2' → ('aplica', 2); 'muestra las mejoras' → ('lista', 0). None si no habla de eso."""
+    t = re.sub(r"[^\w\s]", " ", normalizar(limpiar(texto)))
+    t = re.sub(r"\s+", " ", re.sub(_CORTES, "", t.strip())).strip()
+    numeros = {"uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10}
+    m = re.fullmatch(r"(aplica|usa|descarta|deshaz|quita|muestra|muestrame|ensename|abre)(?:me)? la mejora (?:numero )?(\w+)", t)
+    if m and (m[2].isdigit() or m[2] in numeros):
+        accion = {"usa": "aplica", "quita": "deshaz", "muestrame": "muestra", "ensename": "muestra", "abre": "muestra"}.get(m[1], m[1])
+        return accion, int(m[2]) if m[2].isdigit() else numeros[m[2]]
+    if re.fullmatch(r"(?:(?:muestra|muestrame|ensename|dime|lista|ver) )?(?:las |tus )?mejoras(?: (?:pendientes|propuestas|de tu codigo))?|que mejoras (?:hay|tienes)", t):
+        return "lista", 0
+    return None
+
+
+_PROPIO = (r"(?:(?:tus?|tu propio|tus propios) (?:propi[oa]s? )?(?:codigos?|modulos?|scripts?|programacion|funcion(?:es)?|archivos? de codigo)"
+           r"|a ti mism[oa]|tu mism[oa])")
+_REVISAR = r"(?:analiza|analices|analizar|revisa|revises|examina|estudia|mejora|mejores|mejorar|optimiza|optimices|corrige|investiga)(?:te|lo|los)?"
+
+
+def es_encargo(texto: str, estricto=False) -> bool:
+    """
+    'crea un HTML y súbelo a tu carpeta de juegos', 'mueve el archivo X a Y', 'investiga X y guárdalo en un txt':
+    trabajos con archivos cuyos pasos deduce el agente. estricto: solo si además dice qué hacer con el resultado.
+    """
+    t = re.sub(_CORTES, "", re.sub(r"[^\w\s.]", " ", normalizar(limpiar(texto))).strip())
+    t = re.sub(r"\s+", " ", t)
+    destino = bool(re.search(rf"\b{_LLEVAR}\b.*\b{_LUGAR}\b|\b(?:en|a) (?:tu|mi|la|el|un|una)s? {_LUGAR}\b", t))
+    if re.match(rf"{_REVISAR}\b(?: \w+){{0,4}}? {_PROPIO}\b", t) or re.match(r"mejorate\b", t):
+        return True
+    crea = re.match(rf"{_CREAR}\b(?: \w+){{0,3}}? {_ARCHIVO_NUEVO}\b", t)
+    if crea and (destino or not estricto):
+        return True
+    if re.match(rf"{_ESCRIBIR}\b.+\b(?:y|luego|despues)\b.*\b{_LLEVAR}\b.*\b{_LUGAR}\b", t):
+        return True
+    return bool(re.match(r"(?:mueve|copia|renombra|organiza|ordena|borra|elimina|modifica|edita)(?:me)?\b.*"
+                         r"(?:\b(?:archivos?|carpetas?|pdfs?|html|documentos?)\b|\.[a-z0-9]{2,4}\b)", t))
+
+
 def es_clic_directo(t: str) -> bool:
     """
     Modo ayudante: "cierra/presiona/toca/abre/pícale... X" va directo al mouse, sin buscar.
@@ -383,6 +496,32 @@ def es_clic_directo(t: str) -> bool:
     if re.search(r"\btoca\w*\b.*\b(?:cancion|canciones|musica|rola|tema|disco|album|playlist)\b", t):
         return False
     return True
+
+
+_MEDIO = r"(?:\s+(?:la |el |esta |este |esa |ese )?(?:musica|cancion|rola|video|canal|audio|reproduccion|playlist|lista))?"
+_MULTIMEDIA = (
+    ("pausa", rf"(?:paus(?:ar|a|ale|ala|e|en)|pon(?:le)? pausa|deten(?:er)?|para(?:r)?|stop|callala|quita(?:la)?){_MEDIO}"),
+    ("pausa", rf"(?:reanuda(?:r|la)?|continua(?:r|la)?|sigue|play|dale play|quita(?:le)? (?:la )?pausa|despaus(?:ar|a|ala|ale|e|en)|"
+              rf"vuelve a poner(?:la)?){_MEDIO}"),
+    ("siguiente", rf"(?:(?:la |pon la |pasa a la )?siguiente|la que sigue|salta(?:la|te)?|adelanta|cambia(?:la)?|"
+                  rf"pasa(?:la)?|otra){_MEDIO}(?: (?:cancion|rola|video))?"),
+    ("anterior", rf"(?:(?:la |pon la |regresa a la )?anterior|regresa(?:la)?|la de antes|vuelve a la anterior){_MEDIO}"),
+)
+
+
+def multimedia(texto: str):
+    """'pausa la música' → 'pausa'; 'siguiente canción' → 'siguiente'; 'anterior' → 'anterior'; si no, None."""
+    t = normalizar(limpiar(texto))
+    t = re.sub(r"^(?:(?:eter|oye|por favor|porfa)\s+)+", "", t)
+    for accion, patron in _MULTIMEDIA:
+        if re.fullmatch(patron, t):
+            # "para" / "detente" / "sigue" a secas no: solo con la música o el video nombrados
+            if accion == "pausa" and re.fullmatch(r"(?:deten(?:er)?|para(?:r)?|sigue|continua(?:r)?|stop|quitala)", t):
+                return None
+            if accion == "siguiente" and re.fullmatch(r"(?:cambia(?:la)?|pasa(?:la)?|otra|adelanta)", t):
+                return None
+            return accion
+    return None
 
 
 _MUSICAL = r"\b(?:musica|cancion(?:es)?|rolas?|playlists?|lista de reproduccion|album|disco|videos?|youtube|yt|mix)\b"
@@ -453,6 +592,10 @@ def detectar_comando(texto: str):
         return "bajar volumen"
     if re.fullmatch(r"(?:silenciar?|mutear?|mute)(?: (?:el |la )?(?:audio|sonido|volumen|pc))?", t):
         return "silenciar"
+
+    # --- Multimedia (teclas de pausa / siguiente / anterior) ---
+    if multimedia(texto):
+        return "multimedia"
 
     # --- Ventanas ---
     if re.fullmatch(r"(?:listar? )?ventanas?", t):

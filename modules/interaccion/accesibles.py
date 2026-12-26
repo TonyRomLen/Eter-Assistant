@@ -87,21 +87,20 @@ def ventana_de_eter_en(x, y):
 
 def apartar_eter(x, y):
     """
-    Quita las ventanas de Éter que tapan el punto: el chat se minimiza y el widget
-    JARVIS se esconde un momento. Devuelve los HWND escondidos (para volver a mostrarlos).
+    Esconde un momento las ventanas de Éter que tapan el punto (chat o widget JARVIS).
+    Devuelve los HWND escondidos, para volver a mostrarlos sin quitarte el foco.
+    (Antes el chat se minimizaba, pero una ventana sin barra de tareas no siempre se deja
+    minimizar y el clic caía en ella.)
     """
     escondidas = []
     for _ in range(4):
         hwnd = ventana_de_eter_en(x, y)
-        if not hwnd:
+        if not hwnd or hwnd in escondidas:
             break
         titulo = ctypes.create_unicode_buffer(256)
         _user32.GetWindowTextW(hwnd, titulo, 256)
-        if "JARVIS" in titulo.value:
-            _user32.ShowWindow(hwnd, 0)                  # SW_HIDE
-            escondidas.append(hwnd)
-        else:
-            _user32.ShowWindow(hwnd, 6)                  # SW_MINIMIZE
+        _user32.ShowWindow(hwnd, 0)                      # SW_HIDE
+        escondidas.append(hwnd)
         logger.info(f"Interacción: aparté «{titulo.value}», tapaba el clic")
     return escondidas
 

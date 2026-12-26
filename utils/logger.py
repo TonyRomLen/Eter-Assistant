@@ -4,6 +4,7 @@ Sistema de Logging para Éter
 
 import os
 import sys
+import traceback
 from datetime import datetime
 
 
@@ -55,6 +56,10 @@ class EterLogger:
 
     def error(self, message):
         self.log(message, "ERROR")
+
+    def exception(self, message):
+        """Dentro de un except: el error con su traza."""
+        self.log(f"{message}\n{traceback.format_exc()}", "ERROR")
 
 
 # Logger global

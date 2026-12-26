@@ -7,6 +7,7 @@ import os
 import sys
 import re
 import glob
+import subprocess
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -21,11 +22,11 @@ from PySide6.QtGui import (
 
 try:
     from core.chat_engine import ChatEngine
-    from core.ollama_service import OllamaMode, ollama_service
+    from core.ollama_service import USOS, OllamaMode, ollama_service
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from core.chat_engine import ChatEngine
-    from core.ollama_service import OllamaMode, ollama_service
+    from core.ollama_service import USOS, OllamaMode, ollama_service
 
 from core.voice_engine import VoiceEngine
 from ui.formato import texto_a_html, texto_para_voz, usuario_a_html
@@ -34,7 +35,9 @@ from ui.math_chat_area import MathChatArea
 from ui.game_window import GameWindow
 from ui.vision_window_selector import VisionWindowSelector
 from ui.jarvis_widget import JarvisWidget
+from ui.modo_juego import PAGINA_OBS, ModoJuego
 from ui.pulso_clic import PulsoClic
+from ui.hologramas_window import HologramasWindow
 from utils.logger import logger
 
 
@@ -237,10 +240,17 @@ class ChatWindow(QMainWindow):
         self.jarvis_widget = JarvisWidget(chat_window=self)
         self.voice_engine.estado.connect(self.jarvis_widget.set_voz)
         self.voice_engine.interrumpido.connect(lambda: self.jarvis_widget.mostrar_mensaje("🔇 Me callo."))
+        self.voice_engine.interrumpido.connect(self._parar_encargo)
         self.chat_engine.signal_estado.connect(
             lambda estado: self.jarvis_widget.set_actuando(estado == "actuando"))
+        self.juego = ModoJuego(self)
+        self.voice_engine.estado.connect(self.juego.set_voz)
+        self.voice_engine.frase.connect(self.juego.frase)
+        self.chat_engine.signal_estado.connect(lambda estado: self.juego.set_actuando(estado == "actuando"))
         self.pulso_clic = PulsoClic()
         self.chat_engine.signal_pulso.connect(self.pulso_clic.mostrar_en)
+        self.hologramas = HologramasWindow()
+        self.hologramas.aviso.connect(lambda texto: self.add_message(texto, "system"))
         self.btn_modos = None
         self.btn_modulos = None
         self.btn_sistema = None
@@ -259,6 +269,8 @@ class ChatWindow(QMainWindow):
             "• Escribe `modo código` para programar con Qwen Coder\n\n"
             "🔮 **Modo JARVIS:**\n"
             "• Escribe o di `modo jarvis`: te escucho, platicamos y te ayudo con la pantalla\n\n"
+            "🔷 **Hologramas:**\n"
+            "• `abre los hologramas` y luego `crea un cubo dorado`, `hazlo 3D`…\n\n"
             "🎮 **Minijuego:**\n"
             "• Pulsa 🎮 o escribe `jugar mario`\n\n"
             "🔬 **Visión Computacional:**\n"
@@ -456,7 +468,7 @@ class ChatWindow(QMainWindow):
         menu.addAction(self.act_codigo)
 
         menu.addSeparator()
-        self.menu_modelos = menu.addMenu("🧠  Modelo de charla y búsquedas")
+        self.menu_modelos = menu.addMenu("🧠  Modelos")
         self.menu_modelos.setStyleSheet(MENU_STYLE)
         self.menu_modelos.aboutToShow.connect(self._llenar_menu_modelos)
 
@@ -467,12 +479,24 @@ class ChatWindow(QMainWindow):
         modelos = ollama_service.listar_modelos()
         if not modelos:
             self.menu_modelos.addAction("(Ollama no responde)").setEnabled(False)
-        for m in modelos:
-            act = self.menu_modelos.addAction(m)
-            act.setCheckable(True)
-            act.setChecked(m == ollama_service.modelos["general"])
-            act.triggered.connect(lambda checked=False, m=m: self.add_message(
-                self.chat_engine._cambiar_modelo(m.lower(), "general"), "system"))
+            return
+        for rol, uso in USOS.items():
+            actual = ollama_service.modelos[rol]
+            sub = self.menu_modelos.addMenu(f"{uso.capitalize()}: {actual or 'apagado'}")
+            sub.setStyleSheet(MENU_STYLE)
+            for m in modelos:
+                if rol in ("vision", "musica") and "vision" not in ollama_service.capacidades(m):
+                    continue
+                act = sub.addAction(m)
+                act.setCheckable(True)
+                act.setChecked(m == actual)
+                act.triggered.connect(lambda checked=False, m=m, rol=rol: self.add_message(
+                    self.chat_engine._cambiar_modelo(m.lower(), rol), "system"))
+
+    def closeEvent(self, event):
+        self.juego.desactivar(cerrando=True)
+        self.hologramas.close()         # que la cámara no se quede encendida
+        super().closeEvent(event)
 
     def _crear_menu_modulos(self):
         menu = QMenu(self)
@@ -483,6 +507,26 @@ class ChatWindow(QMainWindow):
         act_jarvis.triggered.connect(lambda checked: self.add_message(
             self.activar_jarvis() if checked else self.desactivar_jarvis(), "system"))
         menu.addAction(act_jarvis)
+
+        act_juego = QAction("🎮  Modo juego (y OBS)", self)
+        act_juego.setCheckable(True)
+        act_juego.triggered.connect(lambda checked: self.add_message(
+            self.juego.activar({}) if checked else self.juego.desactivar(), "system"))
+        menu.addAction(act_juego)
+        act_obs = QAction("📹  Ver el archivo para OBS", self)
+        act_obs.triggered.connect(lambda: subprocess.Popen(f'explorer /select,"{PAGINA_OBS}"'))
+        menu.addAction(act_obs)
+
+        act_holo = QAction("🔷  Hologramas (cámara)", self)
+        act_holo.setCheckable(True)
+        act_holo.triggered.connect(lambda checked: self.add_message(self.chat_engine._comando_holograma(
+            "abre los hologramas" if checked else "cierra los hologramas") or "🔷 Ya estaban cerrados.", "system"))
+        menu.addAction(act_holo)
+        act_camara = QAction("📷  Modo cámara (hologramas para tu video)", self)
+        act_camara.setCheckable(True)
+        act_camara.triggered.connect(lambda checked: self.add_message(self.chat_engine._comando_holograma(
+            "modo cámara" if checked else "quita el modo cámara"), "system"))
+        menu.addAction(act_camara)
 
         menu.addSeparator()
         for texto, accion in (
@@ -503,6 +547,9 @@ class ChatWindow(QMainWindow):
         menu.aboutToShow.connect(lambda: (
             act_contexto.setChecked(self.chat_engine.contexto_vision_activo()),
             act_jarvis.setChecked(self.jarvis_activo),
+            act_juego.setChecked(self.juego.activo),
+            act_holo.setChecked(self.hologramas.activo()),
+            act_camara.setChecked(self.hologramas.activo() and self.hologramas.camara),
             self.act_voz_menu.setChecked(self.voice_engine.is_listening())))
         menu.addAction(act_contexto)
         menu.addSeparator()
@@ -552,7 +599,12 @@ class ChatWindow(QMainWindow):
     def _crear_menu_juegos(self):
         menu = QMenu(self)
         menu.setStyleSheet(MENU_STYLE)
+        menu.aboutToShow.connect(lambda: self._llenar_menu_juegos(menu))    # así aparecen los que haga Éter
+        self._llenar_menu_juegos(menu)
+        self.btn_juegos.setMenu(menu)
 
+    def _llenar_menu_juegos(self, menu):
+        menu.clear()
         juegos = self._escanear_juegos()
 
         if not juegos:
@@ -564,8 +616,6 @@ class ChatWindow(QMainWindow):
                 act = QAction(nombre, self)
                 act.triggered.connect(lambda checked=False, r=ruta: self._abrir_juego(r))
                 menu.addAction(act)
-
-        self.btn_juegos.setMenu(menu)
 
     def _escanear_juegos(self):
         """
@@ -697,6 +747,8 @@ class ChatWindow(QMainWindow):
     def activar_jarvis(self):
         if self.jarvis_activo:
             return "🔮 El modo JARVIS ya está activo."
+        if self.juego.activo:
+            self.juego.desactivar()
         ce = self.chat_engine
         self._antes_de_jarvis = {"voz": self.voice_engine.is_listening(), "charla": ce.modo_charla}
         partes = []
@@ -852,8 +904,10 @@ class ChatWindow(QMainWindow):
         html = usuario_a_html(text) if sender == "user" else texto_a_html(text)
         self.chat_area.add_message(html, sender)
         self.chat_engine.add_to_history(text, sender)
+        self.juego.mensaje(texto_para_voz(text) if sender == "eter" else text, sender)
 
         if sender == "eter" and "Déjame pensar" not in text and "Estoy pensando" not in text:
+            self.hologramas.decir(texto_para_voz(text))
             if self.voice_engine.is_listening():
                 self.voice_engine.leer_respuesta(texto_para_voz(text))
                 logger.info("🔊 [TTS] Leyendo respuesta de Éter en voz alta.")
@@ -861,6 +915,14 @@ class ChatWindow(QMainWindow):
                 self.voice_engine.reanudar_escucha()
             if self.jarvis_activo:
                 self.jarvis_widget.mostrar_mensaje(texto_para_voz(text))
+
+    @Slot()
+    def _parar_encargo(self):
+        """«Éter, para» a mitad de un encargo. Si solo estaba leyendo una pregunta suya, nada más se calla."""
+        agente = self.chat_engine.agente
+        if agente.activo and not agente.esperando:
+            agente.cancelar()
+            self.add_message("🛑 Va, paro en cuanto acabe este paso.", "system")
 
     @Slot(str)
     def _procesar_texto_de_voz(self, text):

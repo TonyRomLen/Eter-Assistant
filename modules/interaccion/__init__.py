@@ -8,6 +8,7 @@ Módulo de interacción: Éter usa tu mouse y teclado sobre lo que hay en pantal
 4. Se ejecutan los pasos. Lo peligroso (borrar, pagar, enviar...) solo si lo pediste.
 """
 
+import json
 import time
 
 from utils.logger import logger
@@ -57,6 +58,7 @@ class Interaccion:
                 pasos = [(accion, self._precisar(objetivo, frame, lista, consultar_modelo), texto)
                          for accion, objetivo, texto in pasos]
                 malo = pantalla.cerca_de(pasos, lista, evitar, frame) if evitar else None
+                malo = malo or pantalla.en_titulo_y_no_portada(pasos, lista)
                 if malo is None and verificar:
                     malo = self._verificar(instruccion, pasos, frame, consultar_modelo, self._accesibles, lista)
                 if malo is None:
@@ -101,6 +103,102 @@ class Interaccion:
             return ("🖱️ " + "; ".join(hechos) + ", pero no vi que cambiara nada en tu pantalla. "
                     "Quizá no le atiné: dime el nombre exacto o dónde está (arriba, en la barra de tareas…).")
         return "🖱️ " + "; ".join(hechos) + "." + (f"\n\n{respuesta}" if respuesta else "")
+
+    MAX_PASOS_TAREA = 8
+
+    def tarea(self, instruccion, consultar_modelo, estado=lambda e: None, lanzar=None) -> str:
+        """
+        Tarea de varios pasos ("abre mi navegador y busca X"): mira la pantalla, decide UN paso,
+        lo hace y vuelve a mirar, hasta que el modelo diga que quedó o se acaben los pasos.
+        """
+        import os
+        from . import accesibles, acciones, apps
+        from .musica import ruta_opera
+        lanzar = lanzar or os.startfile
+        hechos, aviso, repetidos = [], "", {}
+        ruta = ruta_opera()
+        navegador = os.path.basename(os.path.dirname(ruta)) if ruta else ""
+        for _ in range(self.MAX_PASOS_TAREA):
+            frame = self.capturar()
+            if frame is None:
+                return "❌ No pude ver tu pantalla."
+            self._accesibles = accesibles.barra_de_tareas(acciones.DESPLAZAMIENTO)
+            lista = pantalla.detectados(frame) + self._accesibles
+            try:
+                d = json.loads(consultar_modelo(pantalla.pedido_tarea(instruccion, hechos, aviso, navegador),
+                                                pantalla.imagenes(frame), pantalla.SISTEMA_TAREA,
+                                                pantalla.ESQUEMA_TAREA))
+            except Exception as e:
+                logger.error(f"Tarea: {type(e).__name__}: {e}")
+                return self._resumen_tarea(hechos, f"el modelo falló ({e})")
+            logger.info(f"Tarea: {d.get('nota', '')[:160]}")
+            if d.get("terminado"):
+                return self._resumen_tarea(hechos, None)
+            paso = pantalla.leer_paso(d.get("paso") or {}, frame, pantalla.ACCIONES_TAREA)
+            if paso is None:
+                aviso = "ese paso no servía (un clic necesita su punto); di otro"
+                continue
+            accion, objetivo, texto = paso
+            logger.info(f"Tarea: paso → {accion} «{texto or (objetivo.que if objetivo else '')}» "
+                        f"{objetivo.centro if objetivo else ''}")
+            clave =(accion, texto, objetivo.centro if objetivo else None)
+            repetidos[clave] = repetidos.get(clave, 0) + 1
+            if repetidos[clave] > 2:
+                return self._resumen_tarea(hechos, "me quedé repitiendo el mismo paso")
+
+            if accion == "esperar":
+                time.sleep(1.5)
+                hechos.append("esperé a que cargara")
+                aviso = ""
+                continue
+            if accion == "abrir_app":
+                hecho = apps.abrir(texto or (objetivo.que if objetivo else ""), self._accesibles,
+                                   picar=lambda o: self._picar(acciones, *o.centro), lanzar=lanzar)
+                if not hecho:
+                    aviso = f"no encontré la app «{texto}»; búscala en la pantalla o usa otro nombre"
+                    continue
+                hechos.append(hecho)
+                aviso = ""
+                time.sleep(2.5)                 # que abra
+                continue
+
+            if accion == "escribir":
+                correcto = pantalla.escribir_ajeno(instruccion, texto)
+                if correcto:
+                    logger.info(f"Tarea: iba a escribir «{texto}», pero lo pedido es «{correcto}»")
+                    texto = correcto
+            if objetivo is not None:
+                objetivo = self._precisar(objetivo, frame, lista, consultar_modelo)
+                malo = pantalla.en_titulo_y_no_portada([(accion, objetivo, texto)], lista)
+                if malo:
+                    aviso = f"en x={malo[0] / frame.shape[1] * 1000:.0f}, y={malo[1] / frame.shape[0] * 1000:.0f} hay {malo[2]}"
+                    continue
+                if accion == "doble_clic" and pantalla.es_barra_de_tareas(objetivo.centro[1], frame.shape[0]):
+                    accion = "clic"
+            peligro = pantalla.riesgo_no_pedido(instruccion, [(accion, objetivo, texto)])
+            if peligro:
+                return self._resumen_tarea(hechos, f"tendría que tocar {peligro} y no me lo pediste así")
+
+            estado("actuando")
+            try:
+                hecho = self._hacer(acciones, accion, objetivo, texto)
+            except acciones.pyautogui.FailSafeException:
+                return self._resumen_tarea(hechos, "llevaste el mouse a una esquina")
+            finally:
+                estado("")
+            time.sleep(1.2)
+            movido = pantalla.cambio(frame, self.capturar())
+            aviso = "" if movido >= 0.003 or accion == "escribir" else \
+                f"después de «{hecho}» la pantalla no cambió; quizá no era ahí"
+            hechos.append(hecho)
+        return self._resumen_tarea(hechos, f"llegué al límite de {self.MAX_PASOS_TAREA} pasos")
+
+    @staticmethod
+    def _resumen_tarea(hechos, problema):
+        lista = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(hechos))
+        if problema is None:
+            return "🖱️ Listo:\n" + lista if hechos else "🖱️ Ya estaba hecho."
+        return (f"🖱️ Hice:\n{lista}\n\n" if hechos else "🖱️ No hice nada: ") + f"me detuve porque {problema}."
 
     def _app_de_la_barra(self, instruccion, consultar_modelo):
         """'abre minecraft' cuando en la barra se llama 'TLauncher': el modelo elige entre los nombres reales."""
@@ -165,7 +263,8 @@ class Interaccion:
             punto = None
         if punto:
             logger.info(f"Interacción: zoom {objetivo.texto!r}: ({x}, {y}) → ({punto[0]:.0f}, {punto[1]:.0f})")
-            objetivo = pantalla.Objetivo((int(punto[0]), int(punto[1]), 1, 1), objetivo.texto, "punto")
+            objetivo = pantalla.Objetivo((int(punto[0]), int(punto[1]), 1, 1), objetivo.texto, "punto", objetivo.que,
+                                         objetivo.clase)
         return pantalla.ajustar(objetivo, lista, frame)
 
     def _picar(self, acciones, x, y, boton="left", veces=1):
@@ -198,6 +297,8 @@ class Interaccion:
             if objetivo:
                 self._picar(acciones, *objetivo.centro)
                 time.sleep(0.2)
+                if objetivo.clase == "campo_texto":
+                    acciones.tecla("ctrl+a")        # si la barra ya tenía algo, se reemplaza
             acciones.escribir(texto)
             resultado = f"escribí «{texto}»" + (f" en {donde}" if donde else "")
         elif accion == "tecla":

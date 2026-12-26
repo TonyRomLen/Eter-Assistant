@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!-- Éter para OBS: Fuentes → + → Navegador → «Archivo local» → este archivo.
+     Dibuja lo que Éter escribe en data/obs/estado.js. Con el modo juego apagado no se ve nada. -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Éter en OBS</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body { font-family: "Segoe UI", sans-serif; }
+  #eter { position: absolute; inset: 0; box-sizing: border-box; padding: 16px; display: flex; gap: 14px;
+          align-items: flex-end; opacity: 0; transition: opacity .4s; }
+  #eter.visible { opacity: 1; }
+  #eter.derecha { flex-direction: row-reverse; }
+  #eter.arriba { align-items: flex-start; }
+  canvas { width: 110px; height: 110px; flex: none; }
+  #panel { max-width: 540px; box-sizing: border-box; padding: 14px 20px; border-radius: 20px; background: rgba(6, 8, 20, .88);
+           border: 2px solid rgb(var(--c)); color: #f0f2ff; opacity: 0; transform: translateY(8px);
+           transition: opacity .25s, transform .25s; }
+  #panel.con { opacity: 1; transform: none; }
+  #titulo { font-size: 15px; font-weight: 700; color: rgb(var(--c)); filter: brightness(1.5); }
+  #texto { font-size: 25px; font-weight: 600; line-height: 1.28; overflow-wrap: break-word; }
+  #titulo:empty, #texto:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="eter"><canvas width="220" height="220"></canvas><div id="panel"><div id="titulo"></div><div id="texto"></div></div></div>
+<script>
+const $ = id => document.getElementById(id), caja = $("eter"), panel = $("panel");
+let v = { visible: false }, recibido = 0, color = [0, 140, 255];
+
+window.eterEstado = e => { v = e; recibido = e.t || 0; };
+
+function pintarTexto() {
+  // Si Éter se cerró de golpe, su último latido se queda viejo y desaparece solo
+  const vivo = v.visible && Math.abs(Date.now() - recibido) < 7000;
+  caja.className = (vivo ? "visible" : "") + (v.derecha ? " derecha" : "") + (v.abajo === false ? " arriba" : "");
+  const hay = vivo && !!(v.titulo || v.texto);
+  panel.className = hay ? "con" : "";
+  if (hay) {                                  // al irse conserva el texto mientras se desvanece
+    if ($("titulo").textContent !== v.titulo) $("titulo").textContent = v.titulo;
+    if ($("texto").textContent !== v.texto) $("texto").textContent = v.texto;
+    panel.style.setProperty("--c", v.color.join(","));
+  }
+  return vivo;
+}
+
+function leer() {
+  const s = document.createElement("script");
+  const sigue = () => { s.remove(); setTimeout(leer, pintarTexto() ? 150 : 1000); };
+  s.onload = s.onerror = sigue;
+  s.src = "../../data/obs/estado.js?" + Date.now();
+  document.head.append(s);
+}
+leer();
+
+const lienzo = document.querySelector("canvas"), g = lienzo.getContext("2d");
+const RITMO = { escuchando: 1, pensando: 2.2, hablando: 1.5, actuando: 2.5, apagado: .3 };
+const motas = Array.from({ length: 26 }, () => ({ a: Math.random() * 6.28, v: .01 + Math.random() * .02,
+  o: 30 + Math.random() * 62, t: 2 + Math.random() * 3, f: Math.random() * 6.28 }));
+let t = 0, fuerza = 0;
+
+function burbuja() {
+  requestAnimationFrame(burbuja);
+  if (!caja.classList.contains("visible")) return;
+  const ritmo = RITMO[v.estado] || 1, destino = v.color || color;
+  color = color.map((c, i) => c + (destino[i] - c) * .12);
+  fuerza += ((v.activo ? 1 : .6) - fuerza) * .08;
+  t += .025 * ritmo;
+  const rgb = color.map(Math.round), rgba = a => `rgba(${rgb},${a})`, R = 94, latido = 1 + .06 * Math.sin(t * 3);
+  g.clearRect(0, 0, 220, 220);
+  g.globalAlpha = fuerza;
+  const circulo = (r) => { g.beginPath(); g.arc(110, 110, r, 0, 6.29); };
+  let d = g.createRadialGradient(110, 110, 0, 110, 110, 110);
+  d.addColorStop(0, rgba(.3)); d.addColorStop(1, rgba(0));
+  g.fillStyle = d; circulo(110); g.fill();
+  for (let i = 0; i < 2; i++) {
+    const f = (t * .6 + i * .5) % 1;
+    g.strokeStyle = rgba(.5 * (1 - f)); g.lineWidth = 2.5; circulo(R * (.7 + .35 * f)); g.stroke();
+  }
+  d = g.createRadialGradient(110, 110, 0, 110, 110, R * latido);
+  d.addColorStop(0, `rgba(${rgb.map(c => Math.min(255, c + 80))},.92)`); d.addColorStop(.55, rgba(.62));
+  d.addColorStop(1, `rgba(${rgb.map(c => c / 3 | 0)},.3)`);
+  g.fillStyle = d; g.strokeStyle = rgba(.7); g.lineWidth = 3; circulo(R * .62 * latido); g.fill(); g.stroke();
+  if (v.estado === "hablando") {
+    g.strokeStyle = "rgba(255,255,255,.85)"; g.lineWidth = 5; g.lineCap = "round";
+    for (let i = -2; i < 3; i++) {
+      const h = R * .3 * (.4 + .6 * Math.abs(Math.sin(t * 4 + i)));
+      g.beginPath(); g.moveTo(110 + i * 13, 110 - h); g.lineTo(110 + i * 13, 110 + h); g.stroke();
+    }
+  }
+  for (const m of motas) {
+    m.a += m.v * ritmo * .5; m.f += .02 * ritmo;
+    g.fillStyle = rgba(.4 + .3 * Math.sin(m.f));
+    g.beginPath(); g.arc(110 + m.o * Math.cos(m.a), 110 + m.o * Math.sin(m.a), m.t, 0, 6.29); g.fill();
+  }
+}
+burbuja();
+</script>
+</body>
+</html>

@@ -108,8 +108,11 @@ def esperar_carga(capturar, antes, maximo=15.0):
 
 def instruccion_clic(consulta, playlist):
     que = "una playlist" if playlist else "una canción o video"
-    return (f"Esta es la página de resultados de YouTube para «{consulta}». Dale clic al título del primer "
-            f"resultado que sea {que} de «{consulta}». No le piques a anuncios ni patrocinados, Shorts, "
+    return (f"Esta es la página de resultados de YouTube para «{consulta}». Cada resultado tiene a la "
+            "izquierda su PORTADA (la imagen o miniatura, tipo portada_video) y a la derecha su título y "
+            f"datos. Elige el resultado que mejor sea {que} de «{consulta}» (si hay video oficial o del "
+            "artista original, ese; no un remix, en vivo o cover salvo que lo pida) y dale clic al CENTRO "
+            "DE SU PORTADA, no al título ni al texto. No le piques a anuncios ni patrocinados, Shorts, "
             "canales, filtros ni a la barra de búsqueda. Si un aviso, inicio de sesión o anuncio tapa los "
             "resultados, no hagas nada y dilo.")
 

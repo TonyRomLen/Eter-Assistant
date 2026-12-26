@@ -61,6 +61,7 @@ class NavegadorBusqueda:
         self._hilo = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Navegador")
         self._cancelar = threading.Event()
         self._pw = self._contexto = self._pagina = None
+        self.discreto = False           # modo juego: la ventana no sale de minimizada, para no sacarte del juego
 
     # ----- API pública (desde cualquier hilo) -----
     def recolectar(self, consulta: str, objetivo: int, leer: Callable, avisar: Callable[[str], None]) -> list:
@@ -72,6 +73,17 @@ class NavegadorBusqueda:
         if not HAS_PLAYWRIGHT:
             raise ErrorBusqueda("Falta Playwright: `pip install playwright` y `playwright install chromium`.")
         return self._hilo.submit(self._recolectar, consulta, objetivo, leer, avisar).result()
+
+    def preparar(self):
+        """Abre la ventana de una vez y la minimiza: así la primera búsqueda ya no te quita el foco."""
+        def _listo():
+            try:
+                self._abrir()
+                self._ventana("minimized")
+            except Exception as e:
+                logger.warning(f"Navegador: no lo pude dejar listo: {e}")
+        if HAS_PLAYWRIGHT:
+            self._hilo.submit(_listo)
 
     def cerrar(self):
         """Cierra la ventana al salir de Éter."""
@@ -118,6 +130,18 @@ class NavegadorBusqueda:
         except Exception as e:
             logger.debug(f"Navegador: no pude cambiar la ventana a {estado}: {e}")
 
+    def _nueva_pestana(self):
+        if not self.discreto:
+            return self._contexto.new_page()
+        # new_page() saca la ventana de minimizada y toma el foco; una pestaña de fondo no
+        cdp = self._contexto.new_cdp_session(self._pagina)
+        try:
+            with self._contexto.expect_page(timeout=5000) as nueva:
+                cdp.send("Target.createTarget", {"url": "about:blank", "background": True})
+            return nueva.value
+        finally:
+            cdp.detach()
+
     def _recolectar(self, consulta, objetivo, leer, avisar):
         if self._cancelar.is_set():
             raise ErrorBusqueda("Éter se está cerrando.")
@@ -163,7 +187,7 @@ class NavegadorBusqueda:
             if self._cancelar.is_set():
                 break
             try:
-                p = self._contexto.new_page()
+                p = self._nueva_pestana()
                 pestanas.append((p, enlace))
                 p.goto(enlace["href"], timeout=10000, wait_until="commit")
             except Exception as e:
@@ -215,6 +239,9 @@ class NavegadorBusqueda:
                 logger.info(f"🔗 Brave: {len(enlaces)} enlaces")
                 return enlaces
             if not avisado and self._pide_verificacion():
+                if self.discreto:       # la respondes tú, pero no a media partida
+                    raise ErrorBusqueda("Brave quiere verificar que eres humano. Cuando salgas del modo juego "
+                                        "vuelve a pedírmelo y te muestro la ventana.")
                 avisado, transcurrido, limite = True, 0.0, ESPERA_USUARIO
                 logger.info("🛑 Brave pide verificación: esperando al usuario")
                 self._ventana("normal")

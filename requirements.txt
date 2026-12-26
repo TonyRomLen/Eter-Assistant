@@ -19,6 +19,10 @@ mss>=9.0.1
 pytesseract>=0.3.10
 matplotlib>=3.8.0
 
+# ----- HOLOGRAMAS (cámara, manos, identidad) -----
+mediapipe>=0.10.0
+retina-face>=0.0.17     # opcional: solo al registrar tu cara
+
 # ----- CONTROL DEL SISTEMA -----
 pyautogui>=0.9.54
 pygetwindow>=0.0.9
