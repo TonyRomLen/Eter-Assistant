@@ -4,25 +4,31 @@ Asistente de escritorio para Windows. Platica, busca, abre cosas, le da clic a l
 
 ## Cómo nació
 
-La versión corta:
+Vi un video en Instagram de una persona que decía haber creado a Jarvis y pensé: «Yo puedo». Empecé a diseñar sin investigar, solo con lógica.
 
-1. Un día dije: «¿Cuánto a que meto la IA en mi computadora sin necesidad de internet?».
-2. Después dije: «Debe ser mi asistente».
-3. Y después: «A huevo, metámosle hologramas».
+1. **Controlar.** Pensé: «Jarvis controla, Éter lo hará». Comencé por los comandos para buscar y manejar los archivos de mi computadora, y después agregué el control de volumen.
+2. **Leer.** Éter no podía buscar en internet, y deduje que si podía leer, podía recopilar. Al inicio solo leía enlaces; después ya entraba a ellos. Con la jerarquía del HTML y un algoritmo de análisis que creé a partir de mi investigación en gramática, logré que diera respuestas inteligentes sin usar un modelo de IA.
+3. **Detenerme.** Escribí archivos enormes de gramática hasta que entendí que ese no era el camino, y dejé el proyecto por un tiempo.
+4. **Ver.** Volví con otra idea: darle ojos a una computadora. En esa etapa también agregué juegos a su interfaz y programé bots con el nombre de Éter.
+5. **Conversar.** Descubrí Ollama y lo integré con mi motor matemático y el análisis de pantalla.
 
-La versión larga:
+## Cómo se construyó
 
-Vi un video en Instagram de un wey que decía que había creado a Jarvis y dije: «Yo puedo». Me puse a diseñar sin investigar nada, solo con mi mente y lógica.
+Con esa base ya hecha, seguí desarrollando Éter junto a Claude, la IA de Anthropic. Trabajamos así: yo planteaba la idea, la lógica y, en varias partes, un código base avanzado; Claude lo integraba, lo ampliaba y lo probaba; yo lo usaba, encontraba los fallos y decidía qué cambiar.
 
-**Primero, controlar.** Pensé: «Jarvis controla, Éter lo hará». Empecé con los comandos: buscar y hacer cosas en los archivos de mi compu, y después el control de volumen.
+**Lo que aporté:**
 
-**Luego, leer.** Éter no podía buscar en internet, y deduje que si podía leer, podía recopilar. Al inicio solo leía enlaces; después ya entraba a ellos. Con la jerarquía del HTML y un algoritmo de análisis que creé a partir de mi investigación en gramática, logré que diera respuestas inteligentes, todavía sin ningún modelo de IA.
+- **La idea y la dirección:** qué debía hacer Éter, cómo debía comportarse y qué se quedaba fuera.
+- **El análisis de textos:** comparar varias páginas según su estructura, su contexto y su jerarquía de títulos, para quedarse con aquello en lo que coinciden.
+- **La visión:** mis algoritmos para analizar imágenes, video y pantalla, con bordes, figuras, jerarquía y profundidad. Puse como regla conservarlos en lugar de cambiarlos por motores ya hechos.
+- **VnAct, la base de los hologramas:** el código con el que Éter reconoce personas, sigue la mano y muestra figuras 3D que se mueven con ella. Sus algoritmos originales siguen en `modules/hologramas/vn_act.py`.
+- **El diseño de las funciones:** los gestos, anclar piezas al cuerpo calculando la profundidad con el tamaño de la mano, los permisos por persona, guardar las figuras ya creadas y los hologramas en la cámara mientras juego.
 
-**Me atoré.** Hice archivos gigantes de gramática hasta que me di cuenta de que por ahí no era, y me rendí por un tiempo.
+**Lo que aportó Claude:**
 
-**Después, ver.** Volví con otra idea: darle ojos a una computadora. También le metí juegos y programé bots con su nombre para su interfaz.
-
-**Y al final, platicar.** Descubrí Ollama y lo integré junto a mi motor matemático y la visión de pantalla con análisis. Desde ahí seguí construyendo Éter con ayuda de Claude: la voz local, los hologramas y el modo juego.
+- Programar gran parte de las funciones nuevas a partir de esas ideas: la voz local, los clics, los encargos de varios pasos, los hologramas avanzados y el modo juego.
+- Conectar mis módulos entre sí, optimizarlos y corregir errores.
+- Hacer pruebas y mediciones para comparar opciones.
 
 ## Qué hace
 
