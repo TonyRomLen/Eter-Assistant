@@ -2,11 +2,13 @@
 
 Asistente de escritorio para Windows. Platica, busca, abre cosas, le da clic a lo que le pides y muestra hologramas que mueves con las manos. Los modelos de inteligencia artificial y la voz corren en tu propia PC.
 
-<!-- ROMLEN: cuenta aquí, con tus palabras, por qué hiciste Éter y qué partes diseñaste tú. Esto no se ve en la página hasta que lo cambies. -->
+## Cómo nació
 
-<!-- Cuando tengas una captura, guárdala en docs/eter.png y borra esta línea y la flecha de abajo:
-![Éter en acción](docs/eter.png)
--->
+1. Un día dije: «¿Cuánto a que meto la IA en mi computadora sin necesidad de internet?».
+2. Después dije: «Debe ser mi asistente».
+3. Y después: «A huevo, metámosle hologramas».
+
+Ese es el resumen gigante, en tres partes, de todo.
 
 ## Qué hace
 
