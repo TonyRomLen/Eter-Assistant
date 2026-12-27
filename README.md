@@ -4,11 +4,25 @@ Asistente de escritorio para Windows. Platica, busca, abre cosas, le da clic a l
 
 ## Cómo nació
 
+La versión corta:
+
 1. Un día dije: «¿Cuánto a que meto la IA en mi computadora sin necesidad de internet?».
 2. Después dije: «Debe ser mi asistente».
 3. Y después: «A huevo, metámosle hologramas».
 
-Ese es el resumen gigante, en tres partes, de todo.
+La versión larga:
+
+Vi un video en Instagram de un wey que decía que había creado a Jarvis y dije: «Yo puedo». Me puse a diseñar sin investigar nada, solo con mi mente y lógica.
+
+**Primero, controlar.** Pensé: «Jarvis controla, Éter lo hará». Empecé con los comandos: buscar y hacer cosas en los archivos de mi compu, y después el control de volumen.
+
+**Luego, leer.** Éter no podía buscar en internet, y deduje que si podía leer, podía recopilar. Al inicio solo leía enlaces; después ya entraba a ellos. Con la jerarquía del HTML y un algoritmo de análisis que creé a partir de mi investigación en gramática, logré que diera respuestas inteligentes, todavía sin ningún modelo de IA.
+
+**Me atoré.** Hice archivos gigantes de gramática hasta que me di cuenta de que por ahí no era, y me rendí por un tiempo.
+
+**Después, ver.** Volví con otra idea: darle ojos a una computadora. También le metí juegos y programé bots con su nombre para su interfaz.
+
+**Y al final, platicar.** Descubrí Ollama y lo integré junto a mi motor matemático y la visión de pantalla con análisis. Desde ahí seguí construyendo Éter con ayuda de Claude: la voz local, los hologramas y el modo juego.
 
 ## Qué hace
 
