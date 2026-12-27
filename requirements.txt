@@ -1,7 +1,7 @@
 # ============================================================
 # ÉTER - Asistente Nativo
 # Dependencias completas
-# Python 3.10+ (recomendado 3.11 o 3.12)
+# Python 3.13 (con la que está probado)
 # ============================================================
 
 # ----- INTERFAZ GRÁFICA -----
@@ -18,6 +18,7 @@ opencv-python>=4.9.0
 mss>=9.0.1
 pytesseract>=0.3.10
 matplotlib>=3.8.0
+pillow>=10.0.0
 
 # ----- HOLOGRAMAS (cámara, manos, identidad) -----
 mediapipe>=0.10.0
@@ -41,9 +42,6 @@ piper-tts>=1.3.0
 pyttsx3>=2.90
 sounddevice>=0.4.6
 scipy>=1.11.0
-
-# ----- PERFIL DE VOZ (opcional) -----
-resemblyzer>=0.1.1
 
 # ----- BÚSQUEDA WEB (Brave en ventana visible) -----
 # Después de instalar: playwright install chromium

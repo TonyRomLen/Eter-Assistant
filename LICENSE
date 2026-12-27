@@ -1,0 +1,29 @@
+Éter
+Copyright (c) 2026 ROMLEN (TonyRomLen). Todos los derechos reservados.
+
+Este proyecto NO es de código abierto. El código se puede ver, pero sigue
+siendo de su autor.
+
+SE PERMITE, gratis:
+  - Descargar Éter y usarlo de forma personal, sin fines comerciales.
+  - Leer el código para aprender cómo funciona.
+  - Mostrar Éter funcionando en videos o transmisiones, mencionando al autor.
+
+NO SE PERMITE sin permiso escrito del autor:
+  - Publicar, compartir o redistribuir Éter o partes de su código, con o sin
+    cambios.
+  - Venderlo o usarlo en un producto o servicio comercial.
+  - Presentarlo como propio o quitar este aviso.
+
+Lo anterior no limita los derechos que las Condiciones del Servicio de GitHub
+dan a sus usuarios sobre los repositorios públicos, como verlos y hacer un
+"fork" dentro de GitHub.
+
+COMPONENTES DE OTROS AUTORES
+Las librerías y los modelos de terceros que Éter usa o incluye (por ejemplo
+hand_landmarker.task, de MediaPipe, y face_detection_yunet_2023mar.onnx, de
+OpenCV Zoo) conservan su propia licencia. Este aviso no los cubre.
+
+SIN GARANTÍA
+Éter se entrega tal como está, sin garantía de ningún tipo. El autor no se
+hace responsable de daños o pérdidas causados por su uso.

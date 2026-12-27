@@ -8,3 +8,4 @@ Informes visión artificial/
 __pycache__/
 *.pyc
 *.lnk
+.venv/
