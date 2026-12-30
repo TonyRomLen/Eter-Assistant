@@ -300,6 +300,12 @@ def interpretar(texto, abierto):
     t = re.sub(r"^(?:(?:eter|oye|ahora|y|luego) )+", "", t)
     holo, figura = bool(re.search(rf"\b{_HOLO}\b", t)), _figura(t)
 
+    # «Evetrismo», como lo oiga la voz (b/v). Solo órdenes cortas: preguntar qué significa sigue al chat.
+    if re.fullmatch(rf"(?:(?:{_CREAR}|{_QUITAR}|activa|abre|enciende|modo) )?(?:(?:el|mi|un|al) )?(?:{_HOLO} (?:del? )?)?(?:modo )?e[bv]etrismo", t):
+        if re.match(_QUITAR, t):
+            return {"orden": "quitar", "que": "evetrismo"} if abierto else None
+        return {"orden": "evetrismo"}
+
     if re.fullmatch(rf"(?:(?:cierra|cerrar|apaga|apagar|desactiva|sal de|termina|deten)(?: el| los| la)?"
                     rf"(?: modo| ventana de| camara de)?(?: los)? {_HOLO}|adios {_HOLO})", t):
         return {"orden": "cerrar"} if abierto else None

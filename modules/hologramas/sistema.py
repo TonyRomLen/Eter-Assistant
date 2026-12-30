@@ -18,7 +18,7 @@ import zlib
 import numpy as np
 
 from utils.logger import logger
-from . import cuerpo, disenador, escultor, luz, medidas, modelos, permisos
+from . import cuerpo, disenador, escultor, evetrismo, luz, medidas, modelos, permisos
 from .comandos import interpretar, nombre_corto
 from .gestos import EscenaHolo, Gestos
 from .mirada import FlechasMirada, Mirada
@@ -274,6 +274,10 @@ class SistemaHologramas(SistemaVisionIdentidad):
             e.fisica.paso([f for f in e.figuras_3d if f.ancla is None], self.gestos.manos if self.gestos.activos else [],
                           self.W, self.H, self.t, dt)
             e.figuras_3d = [f for f in e.figuras_3d if f.muere is None or self.t - f.muere < 0.5]
+            for f in e.figuras_3d:                                  # el cuarto del Evetrismo va detrás de todo
+                if isinstance(f, evetrismo.Evetrismo) and not f.oculta:
+                    f.ambiente(img, self.t, frame)
+                    break
             # Las agarradas se redibujan siempre; de las demás, solo dos por cuadro, la más atrasada primero.
             turnos = sorted((f for f in e.figuras_3d if not f.anclada and not f.oculta), key=lambda f: f.turno)[:2]
             for f in sorted(e.figuras_3d, key=lambda f: (f.prof or 0, f.escala)):       # de lo más lejano a lo más cercano
@@ -961,6 +965,12 @@ class SistemaHologramas(SistemaVisionIdentidad):
             nombre = NOMBRES.get(o["figura"], o["figura"])
             return f"🔷 Ahí {'va' if n == 1 else 'van'} {n if n > 1 else 'una' if o['figura'] in FEMENINAS else 'un'} " \
                    f"{nombre if n == 1 else ('prismas' + nombre[6:] + 'es' if nombre.startswith('prisma ') else nombre + 's')}."
+        if orden == "evetrismo":
+            if any(f.nombre == evetrismo.NOMBRE and f.muere is None for f in e.figuras_3d):
+                return "🟣 El Evetrismo ya está aquí."
+            centro = np.array([0.56 * self.W, 0.6 * self.H], np.float32)
+            e.poner(evetrismo.Evetrismo(centro, 0.17 * self.H))
+            return "🟣 Evetrismo."
         if orden == "quitar":
             que = o["que"]
             if que == "barra":
